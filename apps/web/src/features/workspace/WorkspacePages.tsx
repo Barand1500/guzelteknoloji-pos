@@ -47,6 +47,7 @@ import { RobotChallenge } from '../auth/components/RobotChallenge';
 import { SettingsTabs } from './SettingsTabs';
 import { SmsTemplatesPanel } from './SmsTemplatesPanel';
 import { DealerContractField } from './DealerContractField';
+import { LicenseSettingsPage } from '../license/LicenseSettingsPage';
 import { usePublishSaveAction } from '../app-shell/save-action';
 
 const base = '/api/hesap';
@@ -900,6 +901,7 @@ function SecretSettingField({
 export function SettingsPage({ initialSection = 'general' }: { initialSection?: string }) {
   const { section: parameter } = useParams();
   const section = parameter ?? initialSection;
+  if (section === 'lisans') return <LicenseSettingsPage />;
   if (['iletisim', 'robot-dogrulama', 'sosyal-giris'].includes(section))
     return <IntegrationGroupPage key={section} group={section} />;
   return <SettingsPageContent key={section} section={section} />;

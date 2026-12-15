@@ -1,6 +1,7 @@
-import { Image as ImageIcon, Mail, Settings, Store } from 'lucide-react';
+import { Image as ImageIcon, KeyRound, Mail, Settings, Store } from 'lucide-react';
 import { Link } from 'react-router';
 import { ECOMMERCE_BASE, ECOMMERCE_PAGES } from '../../config/ecommerce-settings';
+import { useWorkspace } from './workspace-context';
 
 const tabStyle = (active: boolean) =>
   `flex min-h-11 shrink-0 items-center gap-2 border-b-2 px-3 text-sm font-semibold whitespace-nowrap transition-colors ${
@@ -20,6 +21,7 @@ const chipStyle = (active: boolean) =>
  * (ör. sayfalar/yeni) ait olduğu sekme seçili kalır.
  */
 export function SettingsTabs({ pathname }: { pathname: string }) {
+  const { data } = useWorkspace();
   const ecommerce = pathname.startsWith(ECOMMERCE_BASE);
   const tabs = [
     {
@@ -39,6 +41,9 @@ export function SettingsTabs({ pathname }: { pathname: string }) {
         ),
     },
     { key: 'eticaret', label: 'E-Ticaret', icon: Store, active: ecommerce },
+    ...(data?.owner
+      ? [{ key: 'lisans', label: 'Lisans', icon: KeyRound, active: pathname.endsWith('/lisans') }]
+      : []),
   ];
   return (
     <div className="space-y-1">

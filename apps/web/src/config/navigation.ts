@@ -69,6 +69,7 @@ export const PAGE_TITLES: Record<string, string> = {
   [`${APP_BASE}/ayarlar/cloudflare`]: 'Cloudflare',
   [`${APP_BASE}/ayarlar/whatsapp`]: 'WhatsApp',
   [`${APP_BASE}/ayarlar/recaptcha`]: 'Google reCAPTCHA',
+  [`${APP_BASE}/ayarlar/lisans`]: 'Lisans',
   [`${APP_BASE}/loglar`]: 'Log Kayıtları',
   [STOCK_CREATE_PATH]: 'Yeni Stok Kartı',
   [DEALS_PATH]: 'Fırsatlar',

@@ -3,6 +3,26 @@ import path from 'node:path';
 
 const booleanish = z.enum(['true', 'false', '1', '0']).transform((v) => v === 'true' || v === '1');
 
+const optionalBooleanish = z.preprocess(
+  (v) =>
+    typeof v === 'string' && v.trim() === ''
+      ? undefined
+      : typeof v === 'string'
+        ? v.trim().toLowerCase()
+        : v,
+  booleanish.optional(),
+);
+
+const optionalPositiveInt = z.preprocess(
+  (v) => (typeof v === 'string' && v.trim() === '' ? undefined : v),
+  z.coerce.number().int().positive().optional(),
+);
+
+const optionalNonNegativeNumber = z.preprocess(
+  (v) => (typeof v === 'string' && v.trim() === '' ? undefined : v),
+  z.coerce.number().min(0).optional(),
+);
+
 const optionalString = z
   .string()
   .trim()
@@ -80,6 +100,20 @@ const envSchema = z
     /** Derlenmiş web uygulaması klasörü; verilirse API aynı origin'den SPA'yı da sunar. */
     WEB_DIST_DIR: optionalString,
     RATE_LIMIT_ENABLED: booleanish.optional(),
+
+    /** Harici lisans doğrulaması (lic.guzelteknoloji.com) */
+    FRONTEND_URL: optionalString,
+    LICENSE_ENABLED: optionalBooleanish,
+    LICENSE_API_URL: optionalString,
+    LICENSE_API_KEY: optionalString,
+    LICENSE_AUTH_EMAIL: optionalString,
+    LICENSE_AUTH_PASSWORD: optionalString,
+    LICENSE_DOMAIN: optionalString,
+    LICENSE_PRODUCT_ID: optionalPositiveInt,
+    LICENSE_PACKAGE_ID: optionalPositiveInt,
+    LICENSE_EXPECTED_KEY: optionalString,
+    LICENSE_CACHE_TTL_SECONDS: optionalPositiveInt,
+    LICENSE_GRACE_HOURS: optionalNonNegativeNumber,
   })
   .superRefine((env, ctx) => {
     const provider = env.ROBOT_PROVIDER;
@@ -132,6 +166,38 @@ const envSchema = z
         message: 'Production ortamında APP_URL https olmalıdır.',
       });
     }
+    if (env.LICENSE_API_URL) {
+      try {
+        const parsed = new URL(env.LICENSE_API_URL);
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+          ctx.addIssue({
+            code: 'custom',
+            path: ['LICENSE_API_URL'],
+            message: 'LICENSE_API_URL http veya https adresi olmalıdır.',
+          });
+        }
+      } catch {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['LICENSE_API_URL'],
+          message: 'LICENSE_API_URL geçerli bir URL olmalıdır.',
+        });
+      }
+    }
+    if (env.LICENSE_CACHE_TTL_SECONDS !== undefined && env.LICENSE_CACHE_TTL_SECONDS > 86400) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['LICENSE_CACHE_TTL_SECONDS'],
+        message: 'LICENSE_CACHE_TTL_SECONDS en fazla 86400 olabilir.',
+      });
+    }
+    if (env.LICENSE_GRACE_HOURS !== undefined && env.LICENSE_GRACE_HOURS > 720) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['LICENSE_GRACE_HOURS'],
+        message: 'LICENSE_GRACE_HOURS en fazla 720 olabilir.',
+      });
+    }
   });
 
 export type RawEnv = z.infer<typeof envSchema>;
@@ -154,6 +220,36 @@ export interface Env extends RawEnv {
     from: string;
     caFile: string | undefined;
   } | null;
+  license: {
+    enabled: boolean;
+    apiUrl: string;
+    baseUrl: string;
+    apiKey: string | undefined;
+    authEmail: string | undefined;
+    authPassword: string | undefined;
+    domain: string;
+    productId: number | undefined;
+    packageId: number | undefined;
+    expectedKey: string | undefined;
+    cacheTtlMs: number;
+    graceMs: number;
+  };
+}
+
+const DEFAULT_LICENSE_API_URL = 'https://lic.guzelteknoloji.com/api/erisim/paket-kontrol';
+
+/** Lisans sunucusu ile karşılaştırılacak alan adını protokol, www, yol ve porttan arındırır. */
+export function normalizeLicenseDomain(raw: string): string {
+  let value = raw.trim().toLowerCase();
+  if (!value) return '';
+  value = value.replace(/^[a-z][a-z0-9+.-]*:\/\//, '');
+  value = value.split(/[/?#]/, 1)[0] ?? '';
+  if (!value.startsWith('[')) {
+    value = value.replace(/:\d+$/, '');
+  }
+  value = value.replace(/^www\./, '');
+  value = value.replace(/\.+$/, '');
+  return value;
 }
 
 /** Yalnızca https adresler kabul edilir; geçersizse form çerçevelenemez (null). */
@@ -224,5 +320,22 @@ export function parseEnv(source: Record<string, string | undefined>): Env {
             redirectUri: env.GOOGLE_REDIRECT_URI ?? `${env.APP_URL}/api/auth/google/callback`,
           }
         : null,
+    license: (() => {
+      const apiUrl = env.LICENSE_API_URL ?? DEFAULT_LICENSE_API_URL;
+      return {
+        enabled: env.LICENSE_ENABLED ?? env.NODE_ENV === 'production',
+        apiUrl,
+        baseUrl: new URL(apiUrl).origin,
+        apiKey: env.LICENSE_API_KEY,
+        authEmail: env.LICENSE_AUTH_EMAIL,
+        authPassword: env.LICENSE_AUTH_PASSWORD,
+        domain: normalizeLicenseDomain(env.LICENSE_DOMAIN ?? env.FRONTEND_URL ?? env.APP_URL),
+        productId: env.LICENSE_PRODUCT_ID,
+        packageId: env.LICENSE_PACKAGE_ID,
+        expectedKey: env.LICENSE_EXPECTED_KEY,
+        cacheTtlMs: (env.LICENSE_CACHE_TTL_SECONDS ?? 15) * 1000,
+        graceMs: (env.LICENSE_GRACE_HOURS ?? 24) * 60 * 60 * 1000,
+      };
+    })(),
   };
 }

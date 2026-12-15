@@ -16,3 +16,4 @@ export * from './campaign';
 export * from './order-lifecycle';
 export * from './message-templates';
 export * from './image-background';
+export * from './license';

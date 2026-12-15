@@ -6,6 +6,8 @@ import type { Mailer } from '../lib/mailer';
 import type { GoogleOidcClient } from '../modules/auth/google.client';
 import type { WorkspaceChallenge } from '../modules/workspace/workspace.integrations';
 import { InMemoryAuthRepository } from './in-memory-repository';
+import type { UserRecord } from '../modules/auth/auth.types';
+import type { LicenseKeyStore } from '../modules/license/license.store';
 import { InMemoryEmailCodeStore } from './in-memory-email-code.store';
 
 export const APP_URL = 'http://localhost:5173';
@@ -41,6 +43,9 @@ export function buildTestApp(
     apple?: GoogleOidcClient | null;
     repo?: InMemoryAuthRepository;
     mailer?: FakeMailer;
+    licenseStore?: LicenseKeyStore;
+    licenseFetch?: typeof fetch;
+    licenseAdminCheck?: (user: UserRecord) => boolean | Promise<boolean>;
     challenge?: WorkspaceChallenge;
   } = {},
 ) {
@@ -57,6 +62,9 @@ export function buildTestApp(
     mailer,
     google: options.google ?? null,
     apple: options.apple ?? null,
+    ...(options.licenseStore ? { licenseStore: options.licenseStore } : {}),
+    ...(options.licenseFetch ? { licenseFetch: options.licenseFetch } : {}),
+    ...(options.licenseAdminCheck ? { licenseAdminCheck: options.licenseAdminCheck } : {}),
     ...(options.challenge ? { challenge: options.challenge } : {}),
   });
   return { app, repo, env, mailer, codes };

@@ -54,6 +54,19 @@ import { createWorkspaceRouter } from './modules/workspace/workspace.routes';
 import { WorkspaceChallenge, whatsappWebhook } from './modules/workspace/workspace.integrations';
 import { workspaceGoogleReturn } from './modules/workspace/workspace.connections';
 import { createRateLimiter } from './middleware/rate-limit';
+import type { UserRecord } from './modules/auth/auth.types';
+import { createLicenseGuard } from './modules/license/license.middleware';
+import {
+  createDefaultAdminVerifier,
+  createLicenseAdminRouter,
+  createPublicLicenseRouter,
+} from './modules/license/license.routes';
+import { LicenseService } from './modules/license/license.service';
+import {
+  InMemoryLicenseKeyStore,
+  PrismaLicenseKeyStore,
+  type LicenseKeyStore,
+} from './modules/license/license.store';
 
 export interface AppDeps {
   env: Env;
@@ -70,6 +83,9 @@ export interface AppDeps {
   catalogDb?: PrismaClient;
   /** Testlerde sahte doğrulama sağlayıcısı enjekte etmek için; normalde catalogDb'den üretilir. */
   challenge?: WorkspaceChallenge;
+  licenseStore?: LicenseKeyStore;
+  licenseFetch?: typeof fetch;
+  licenseAdminCheck?: (user: UserRecord) => boolean | Promise<boolean>;
 }
 
 export function createApp(deps: AppDeps): Express {
@@ -158,6 +174,30 @@ export function createApp(deps: AppDeps): Express {
     return checkOrigin(req, res, next);
   });
   app.use('/api/health', createHealthRouter(deps.checkDatabase));
+
+  const licenseStore =
+    deps.licenseStore ??
+    (deps.catalogDb ? new PrismaLicenseKeyStore(deps.catalogDb) : new InMemoryLicenseKeyStore());
+  const licenseService = new LicenseService(
+    env.license,
+    licenseStore,
+    logger,
+    deps.licenseFetch,
+  );
+  const licenseVerifier = createDefaultAdminVerifier({
+    repo: deps.repo,
+    hasher: deps.hasher,
+    authService: service,
+    env,
+    catalogDb: deps.catalogDb,
+    adminCheck: deps.licenseAdminCheck,
+  });
+  app.use('/api/public/license', createPublicLicenseRouter(licenseService, licenseVerifier, env));
+  app.use('/api', createLicenseGuard(licenseService));
+  app.use(
+    '/api/license',
+    createLicenseAdminRouter(licenseService, licenseVerifier, env, deps.catalogDb),
+  );
   if (deps.catalogDb) app.use('/api/site-feed', createMerchantFeedRouter(deps.catalogDb, env));
   if (deps.catalogDb) {
     app.use(workspaceMiddleware(deps.catalogDb, env, service, logger));

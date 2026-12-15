@@ -1,9 +1,32 @@
-import type { ApiErrorBody, ApiErrorCode, ChallengeConfig } from '@gt/shared';
+import type { ApiErrorBody, ApiErrorCode, ChallengeConfig, PublicLicenseStatus } from '@gt/shared';
 
 /** Ayrı domain dağıtımında API adresi; tek origin'de boş bırakılır. */
 export const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL ?? '').replace(/\/$/, '');
 
 const REQUEST_TIMEOUT_MS = 15_000;
+
+export interface LicenseInvalidEvent {
+  message: string;
+  details?: PublicLicenseStatus;
+}
+
+type LicenseInvalidListener = (event: LicenseInvalidEvent) => void;
+const licenseListeners = new Set<LicenseInvalidListener>();
+
+/** API'den 403 LICENSE_INVALID yanıtı döndüğünde kilit ekranının anında tetiklenmesi için abonelik. */
+export function subscribeLicenseInvalid(listener: LicenseInvalidListener): () => void {
+  licenseListeners.add(listener);
+  return () => {
+    licenseListeners.delete(listener);
+  };
+}
+
+function notifyLicenseInvalid(message: string, details?: PublicLicenseStatus) {
+  const event: LicenseInvalidEvent = details ? { message, details } : { message };
+  for (const listener of licenseListeners) {
+    listener(event);
+  }
+}
 
 export class ApiError extends Error {
   constructor(
@@ -34,9 +57,26 @@ function isApiErrorBody(value: unknown): value is ApiErrorBody {
   );
 }
 
+function isDirectLicenseInvalidBody(
+  value: unknown,
+): { code: 'LICENSE_INVALID'; message: string; details?: PublicLicenseStatus } | null {
+  if (typeof value !== 'object' || value === null || !('code' in value)) return null;
+  const record = value as { code?: unknown; message?: unknown; details?: unknown };
+  if (record.code !== 'LICENSE_INVALID') return null;
+  const message =
+    typeof record.message === 'string' && record.message.trim()
+      ? record.message
+      : 'Lisans doğrulaması başarısız.';
+  const details =
+    record.details && typeof record.details === 'object'
+      ? (record.details as PublicLicenseStatus)
+      : undefined;
+  return { code: 'LICENSE_INVALID', message, ...(details ? { details } : {}) };
+}
+
 export async function apiRequest<T>(
   path: string,
-  init: { method?: 'GET' | 'POST'; body?: unknown; timeoutMs?: number } = {},
+  init: { method?: 'GET' | 'POST' | 'PUT'; body?: unknown; timeoutMs?: number } = {},
 ): Promise<T> {
   let response: Response;
   try {
@@ -64,7 +104,15 @@ export async function apiRequest<T>(
   }
 
   if (!response.ok) {
+    const directLicense = isDirectLicenseInvalidBody(data);
+    if (response.status === 403 && directLicense) {
+      notifyLicenseInvalid(directLicense.message, directLicense.details);
+      throw new ApiError(response.status, 'LICENSE_INVALID', directLicense.message);
+    }
     if (isApiErrorBody(data)) {
+      if (response.status === 403 && data.error.code === 'LICENSE_INVALID') {
+        notifyLicenseInvalid(data.error.message);
+      }
       throw new ApiError(
         response.status,
         data.error.code,

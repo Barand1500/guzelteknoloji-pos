@@ -4,6 +4,7 @@ import { AppShell } from '../features/app-shell/AppShell';
 import { RequireAccess } from '../features/app-shell/RequireAccess';
 import { SessionProvider } from '../features/auth/hooks/session-context';
 import { ThemeProvider } from '../features/theme/ThemeProvider';
+import { LicenseGate } from '../features/license/LicenseGate';
 import { AttributesPage } from '../pages/app/AttributesPage';
 import { BulkImagesPage } from '../pages/app/BulkImagesPage';
 import { DealsPage } from '../pages/app/DealsPage';
@@ -39,9 +40,10 @@ import {
 /** Giriş ekranları + girişten sonraki uygulama (AppShell içinde). Yeni sayfa: burada yol ekleyin. */
 export function App() {
   return (
-    <SessionProvider>
-      <ThemeProvider>
-        <Routes>
+    <ThemeProvider>
+      <LicenseGate>
+        <SessionProvider>
+          <Routes>
           <Route path={LOGIN_PATH} element={<LoginPage view="options" />} />
           <Route path={EMAIL_LOGIN_PATH} element={<LoginPage view="email" />} />
 
@@ -101,8 +103,9 @@ export function App() {
           </Route>
 
           <Route path="*" element={<Navigate to={LOGIN_PATH} replace />} />
-        </Routes>
-      </ThemeProvider>
-    </SessionProvider>
+          </Routes>
+        </SessionProvider>
+      </LicenseGate>
+    </ThemeProvider>
   );
 }
