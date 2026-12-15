@@ -25,12 +25,14 @@ interface RemoteRecord {
   baslangic_tarihi?: unknown;
   bitis_tarihi?: unknown;
   suresiz?: unknown;
+  sirket_adi?: unknown;
   firma_adi?: unknown;
   musteri_adi?: unknown;
   paket_adi?: unknown;
   urun_adi?: unknown;
   musteri?: {
     domain?: unknown;
+    sirket_adi?: unknown;
     firma_adi?: unknown;
     ad?: unknown;
     paket_adi?: unknown;
@@ -89,10 +91,13 @@ function extractMetadata(
   const unlimited = isUnlimitedFlag(rec.suresiz);
   return {
     companyName:
+      asNonEmptyString(musteri?.sirket_adi) ??
       asNonEmptyString(musteri?.firma_adi) ??
-      asNonEmptyString(musteri?.ad) ??
+      asNonEmptyString(rec.sirket_adi) ??
       asNonEmptyString(rec.firma_adi) ??
       asNonEmptyString(rec.musteri_adi) ??
+      asNonEmptyString(musteri?.ad) ??
+      asNonEmptyString(rec.musteri?.sirket_adi) ??
       asNonEmptyString(rec.musteri?.firma_adi) ??
       asNonEmptyString(rec.musteri?.ad),
     packageName:

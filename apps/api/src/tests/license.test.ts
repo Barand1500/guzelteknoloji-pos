@@ -98,7 +98,7 @@ describe('LicenseService Mod A ve Mod B', () => {
               baslangic_tarihi: '2026-01-01',
               bitis_tarihi: '2027-01-01',
               suresiz: 0,
-              firma_adi: 'Güzel A.Ş.',
+              sirket_adi: 'Güzel A.Ş.',
               paket_adi: 'Pro Paket',
               urun_adi: 'Güzel POS',
             },
