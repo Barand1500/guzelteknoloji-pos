@@ -185,14 +185,12 @@ export function createApp(deps: AppDeps): Express {
     deps.licenseFetch,
   );
   const licenseVerifier = createDefaultAdminVerifier({
-    repo: deps.repo,
-    hasher: deps.hasher,
     authService: service,
     env,
     catalogDb: deps.catalogDb,
     adminCheck: deps.licenseAdminCheck,
   });
-  app.use('/api/public/license', createPublicLicenseRouter(licenseService, licenseVerifier, env));
+  app.use('/api/public/license', createPublicLicenseRouter(licenseService, env));
   app.use('/api', createLicenseGuard(licenseService));
   app.use(
     '/api/license',

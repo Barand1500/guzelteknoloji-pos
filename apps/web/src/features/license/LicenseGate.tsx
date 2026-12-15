@@ -18,8 +18,6 @@ export function LicenseGate({ children }: { children: ReactNode }) {
   );
   const [unlockNonce, setUnlockNonce] = useState(0);
 
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
   const [expectedKey, setExpectedKey] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -44,8 +42,7 @@ export function LicenseGate({ children }: { children: ReactNode }) {
     setBusy(true);
     setError(null);
     try {
-      await licenseService.activateLicense({ email, password, expectedKey });
-      setPassword('');
+      await licenseService.activateLicense({ expectedKey });
       setLocked(false);
       setUnlockNonce((n) => n + 1);
     } catch (err) {
@@ -73,24 +70,6 @@ export function LicenseGate({ children }: { children: ReactNode }) {
 
         <form className="flex flex-col gap-4" onSubmit={(e) => void handleSubmit(e)}>
           {error && <Alert tone="error">{error}</Alert>}
-          <TextField
-            label="Admin E-Posta"
-            type="email"
-            autoComplete="email"
-            required
-            disabled={busy}
-            value={email}
-            onChange={(e) => setEmail(e.target.value)}
-          />
-          <TextField
-            label="Admin Şifre"
-            type="password"
-            autoComplete="current-password"
-            required
-            disabled={busy}
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-          />
           <TextField
             label="Lisans Anahtarı"
             type="text"

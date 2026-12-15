@@ -1,5 +1,4 @@
 import { z } from 'zod';
-import { normalizeEmail } from './auth';
 
 export type LicenseStatusReason =
   | 'OK'
@@ -42,17 +41,6 @@ const licenseKeyField = z
   .max(255, 'Lisans anahtarı en fazla 255 karakter olmalıdır.');
 
 export const licenseActivateSchema = z.strictObject({
-  email: z
-    .string({ error: 'Admin e-posta adresini girin.' })
-    .trim()
-    .min(1, 'Admin e-posta adresini girin.')
-    .max(254, 'E-posta adresi çok uzun.')
-    .pipe(z.email({ error: 'Geçerli bir e-posta adresi girin.' }))
-    .transform(normalizeEmail),
-  password: z
-    .string({ error: 'Admin şifresini girin.' })
-    .min(1, 'Admin şifresini girin.')
-    .max(256, 'Şifre çok uzun.'),
   expectedKey: licenseKeyField,
 });
 

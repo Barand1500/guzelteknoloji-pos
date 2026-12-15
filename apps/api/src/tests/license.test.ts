@@ -386,7 +386,7 @@ describe('API lisans koruması ve /public/license + /license/info uçları', () 
       }),
     ) as unknown as typeof fetch;
 
-    const { app, repo } = buildTestApp({
+    const { app } = buildTestApp({
       env: {
         LICENSE_ENABLED: 'true',
         LICENSE_API_KEY: 'api-secret',
@@ -395,7 +395,6 @@ describe('API lisans koruması ve /public/license + /license/info uçları', () 
       licenseStore: store,
       licenseFetch: fakeFetch,
     });
-    await seedPasswordUser(repo, 'admin@example.com', 'Dogru-Sifre-123');
 
     const health = await request(app).get('/api/health');
     expect(health.status).toBe(200);
@@ -412,71 +411,53 @@ describe('API lisans koruması ve /public/license + /license/info uçları', () 
     expect(blocked.body.code).toBe('LICENSE_INVALID');
     expect(blocked.body.details.reason).toBe('LICENSE_KEY_MISSING');
 
-    // Yanlış şifre aktivasyonu reddedilir
-    const wrongPass = await request(app)
-      .post('/api/public/license/activate')
-      .set(jsonHeaders)
-      .send({ email: 'admin@example.com', password: 'yanlis', expectedKey: 'VALID-KEY-999' });
-    expect(wrongPass.status).toBe(401);
-    expect(await store.getExpectedKey()).toBeNull();
-
     // Geçersiz anahtar DB'ye yazılmaz
     const wrongKey = await request(app)
       .post('/api/public/license/activate')
       .set(jsonHeaders)
-      .send({ email: 'admin@example.com', password: 'Dogru-Sifre-123', expectedKey: 'BAD-KEY' });
+      .send({ expectedKey: 'BAD-KEY' });
     expect(wrongKey.status).toBe(400);
     expect(await store.getExpectedKey()).toBeNull();
 
-    // Doğru bilgilerle aktivasyon DB'ye yazar ve API açılır
+    // Geçerli anahtarla aktivasyon DB'ye yazar ve API açılır
     const activated = await request(app)
       .post('/api/public/license/activate')
       .set(jsonHeaders)
-      .send({
-        email: 'admin@example.com',
-        password: 'Dogru-Sifre-123',
-        expectedKey: 'VALID-KEY-999',
-      });
+      .send({ expectedKey: 'VALID-KEY-999' });
     expect(activated.status).toBe(200);
     expect(activated.body.valid).toBe(true);
     expect(activated.body.companyName).toBe('Güzel Teknoloji');
     expect(activated.body).not.toHaveProperty('expectedKey');
     expect(await store.getExpectedKey()).toBe('VALID-KEY-999');
 
+    // Lisans zaten aktifken açık aktivasyon ucu 409 CONFLICT döner
+    const alreadyActive = await request(app)
+      .post('/api/public/license/activate')
+      .set(jsonHeaders)
+      .send({ expectedKey: 'VALID-KEY-999' });
+    expect(alreadyActive.status).toBe(409);
+
     const unblocked = await request(app).get('/api/auth/providers');
     expect(unblocked.status).toBe(200);
   });
 
-  it('POST /api/public/license/activate hız sınırına ve admin yetki kontrolüne uyar', async () => {
+  it('POST /api/public/license/activate hız sınırına uyar', async () => {
     const store = new InMemoryLicenseKeyStore();
-    const { app, repo } = buildTestApp({
+    const { app } = buildTestApp({
       env: {
         RATE_LIMIT_ENABLED: 'true',
         LICENSE_ENABLED: 'true',
         LICENSE_API_KEY: 'k',
       },
       licenseStore: store,
-      licenseAdminCheck: (user) => user.email === 'owner@example.com',
     });
-    await seedPasswordUser(repo, 'member@example.com', 'Dogru-Sifre-123');
-
-    const forbidden = await request(app)
-      .post('/api/public/license/activate')
-      .set(jsonHeaders)
-      .send({
-        email: 'member@example.com',
-        password: 'Dogru-Sifre-123',
-        expectedKey: 'ANY-KEY',
-      });
-    expect(forbidden.status).toBe(403);
-    expect(forbidden.body.error.code).toBe('FORBIDDEN');
 
     let last = 0;
     for (let i = 0; i < 11; i++) {
       const res = await request(app)
         .post('/api/public/license/activate')
         .set(jsonHeaders)
-        .send({ email: 'spam@example.com', password: 'wrong', expectedKey: 'KEY' });
+        .send({ expectedKey: 'KEY' });
       last = res.status;
     }
     expect(last).toBe(429);

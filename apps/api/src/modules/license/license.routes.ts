@@ -1,14 +1,11 @@
 import { Router, type Request } from 'express';
 import { licenseActivateSchema, licenseUpdateSchema } from '@gt/shared';
-import { generateSessionToken } from '../../lib/crypto';
 import { HttpError } from '../../lib/http-error';
-import type { PasswordHasher } from '../../lib/password';
 import type { PrismaClient } from '../../lib/prisma';
 import { createRateLimiter } from '../../middleware/rate-limit';
 import type { Env } from '../../config/env';
 import { readSessionToken } from '../auth/auth.cookies';
-import type { AuthRepository } from '../auth/auth.repository';
-import { invalidCredentialsError, type AuthService } from '../auth/auth.service';
+import type { AuthService } from '../auth/auth.service';
 import type { UserRecord } from '../auth/auth.types';
 import { WorkspaceAccess } from '../workspace/workspace.access';
 import type { LicenseService } from './license.service';
@@ -20,68 +17,16 @@ export interface VerifiedAdmin {
 }
 
 export interface LicenseAdminVerifier {
-  verifyCredentials(email: string, password: string): Promise<VerifiedAdmin>;
   verifySession(req: Request): Promise<VerifiedAdmin>;
 }
 
 export function createDefaultAdminVerifier(deps: {
-  repo: AuthRepository;
-  hasher: PasswordHasher;
   authService: AuthService;
   env: Env;
   catalogDb?: PrismaClient;
   adminCheck?: (user: UserRecord) => boolean | Promise<boolean>;
 }): LicenseAdminVerifier {
-  let dummyHash: Promise<string> | null = null;
-  const getDummyHash = () => {
-    dummyHash ??= deps.hasher.hash(generateSessionToken());
-    return dummyHash;
-  };
-
-  async function resolveOwnerBusinessId(user: UserRecord): Promise<number | undefined> {
-    if (deps.catalogDb) {
-      const userId = Number(user.id);
-      const owned = await deps.catalogDb.isletme.findUnique({
-        where: { ownerId: userId },
-        select: { id: true },
-      });
-      if (owned) return owned.id;
-
-      // İlk kurulumda henüz işletme yoksa sahip kaydını oluştur; varsa sahip olmayanı reddet.
-      const businessCount = await deps.catalogDb.isletme.count();
-      if (businessCount === 0) {
-        const ctx = await new WorkspaceAccess(deps.catalogDb).resolve(user);
-        if (ctx.owner) return ctx.business.id;
-      }
-      throw new HttpError(403, 'FORBIDDEN', 'Bu işlem için yalnızca işletme sahibi yetkilidir.');
-    }
-
-    if (deps.adminCheck && !(await deps.adminCheck(user))) {
-      throw new HttpError(403, 'FORBIDDEN', 'Bu işlem için yalnızca işletme sahibi yetkilidir.');
-    }
-    return undefined;
-  }
-
   return {
-    async verifyCredentials(email: string, password: string): Promise<VerifiedAdmin> {
-      const record = await deps.repo.findPasswordLogin(email);
-      if (!record) {
-        await deps.hasher.verify(await getDummyHash(), password);
-        throw invalidCredentialsError();
-      }
-      const valid = await deps.hasher.verify(record.passwordHash, password);
-      if (!valid || record.user.status !== 'ACTIVE') {
-        throw invalidCredentialsError();
-      }
-
-      const businessId = await resolveOwnerBusinessId(record.user);
-      return {
-        userId: Number(record.user.id),
-        ...(businessId !== undefined ? { businessId } : {}),
-        userName: record.user.displayName ?? record.user.email ?? 'Admin',
-      };
-    },
-
     async verifySession(req: Request): Promise<VerifiedAdmin> {
       const token = readSessionToken(req, deps.env);
       const session = token ? await deps.authService.getSession(token) : null;
@@ -112,11 +57,7 @@ export function createDefaultAdminVerifier(deps: {
   };
 }
 
-export function createPublicLicenseRouter(
-  service: LicenseService,
-  verifier: LicenseAdminVerifier,
-  env: Env,
-): Router {
+export function createPublicLicenseRouter(service: LicenseService, env: Env): Router {
   const router = Router();
   const statusLimiter = createRateLimiter({
     enabled: env.rateLimitEnabled,
@@ -127,7 +68,6 @@ export function createPublicLicenseRouter(
     enabled: env.rateLimitEnabled,
     windowMs: 15 * 60_000,
     limit: 10,
-    perEmail: true,
   });
 
   router.get('/', statusLimiter, async (_req, res) => {
@@ -136,9 +76,17 @@ export function createPublicLicenseRouter(
   });
 
   router.post('/activate', activateLimiter, async (req, res) => {
+    // Açık aktivasyon yalnızca lisans kilitliyken çalışır; aktif lisansı yalnızca Admin değiştirebilir.
+    if (!service.isEnabled() || (await service.getStatus()).valid) {
+      throw new HttpError(
+        409,
+        'CONFLICT',
+        'Lisans zaten aktif. Anahtarı değiştirmek için Ayarlar > Lisans ekranını kullanın.',
+      );
+    }
+
     const input = licenseActivateSchema.parse(req.body);
-    const admin = await verifier.verifyCredentials(input.email, input.password);
-    const saved = await service.verifyAndSaveKey(input.expectedKey, admin.businessId);
+    const saved = await service.verifyAndSaveKey(input.expectedKey);
     const publicStatus = {
       enabled: saved.enabled,
       valid: saved.valid,

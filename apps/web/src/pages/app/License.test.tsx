@@ -73,7 +73,8 @@ describe('LicenseGate ve Ayarlar > Lisans ekranı', () => {
           error: { code: 'UNAUTHENTICATED', message: 'Oturum bulunamadı.' },
         });
       },
-      'POST /api/public/license/activate': () => {
+      'POST /api/public/license/activate': (init) => {
+        expect(JSON.parse(String(init?.body))).toEqual({ expectedKey: 'GT-KEY-2026' });
         unlocked = true;
         return jsonResponse(200, {
           ...baseLicenseInfo,
@@ -87,15 +88,11 @@ describe('LicenseGate ve Ayarlar > Lisans ekranı', () => {
     expect(screen.getByText('Lisans anahtarı geçersiz.')).toBeVisible();
 
     const lockSection = screen.getByRole('region', { name: 'Lisans Aktivasyonu' });
-    // Kilit ekranında yalnızca 3 input (Admin E-Posta, Admin Şifre, Lisans Anahtarı) ve tek buton bulunur.
-    expect(within(lockSection).getByLabelText('Admin E-Posta')).toBeInTheDocument();
-    expect(within(lockSection).getByLabelText('Admin Şifre')).toBeInTheDocument();
+    // Kilit ekranında yalnızca 1 input (Lisans Anahtarı) ve tek buton bulunur.
     expect(within(lockSection).getByLabelText('Lisans Anahtarı')).toBeInTheDocument();
-    expect(within(lockSection).queryByLabelText(/alan adı|domain/i)).not.toBeInTheDocument();
+    expect(within(lockSection).queryByLabelText(/e-posta|şifre|alan adı|domain/i)).not.toBeInTheDocument();
     expect(within(lockSection).getAllByRole('button')).toHaveLength(1);
 
-    await user.type(within(lockSection).getByLabelText('Admin E-Posta'), 'admin@example.com');
-    await user.type(within(lockSection).getByLabelText('Admin Şifre'), 'Gizli-Sifre-123');
     await user.type(within(lockSection).getByLabelText('Lisans Anahtarı'), 'GT-KEY-2026');
     await user.click(within(lockSection).getByRole('button', { name: 'Doğrula ve Aktif Et' }));
 

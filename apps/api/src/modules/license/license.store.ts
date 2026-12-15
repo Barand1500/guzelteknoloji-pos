@@ -1,6 +1,5 @@
 import type { Prisma } from '../../generated/prisma/client';
 import type { PrismaClient } from '../../lib/prisma';
-import { HttpError } from '../../lib/http-error';
 
 export interface LicenseKeyStore {
   getExpectedKey(): Promise<string | null>;
@@ -20,6 +19,8 @@ function readKeyFromJson(value: Prisma.JsonValue | null | undefined): string | n
  * `section = 'license'` satırında beklenen lisans anahtarını saklar.
  */
 export class PrismaLicenseKeyStore implements LicenseKeyStore {
+  private fallbackKey: string | null = null;
+
   constructor(private readonly db: PrismaClient) {}
 
   async getExpectedKey(): Promise<string | null> {
@@ -27,7 +28,12 @@ export class PrismaLicenseKeyStore implements LicenseKeyStore {
       where: { section: 'license' },
       orderBy: { businessId: 'asc' },
     });
-    return readKeyFromJson(row?.values);
+    const dbKey = readKeyFromJson(row?.values);
+    if (dbKey) {
+      this.fallbackKey = null;
+      return dbKey;
+    }
+    return this.fallbackKey;
   }
 
   async setExpectedKey(key: string, businessId?: number): Promise<void> {
@@ -41,12 +47,10 @@ export class PrismaLicenseKeyStore implements LicenseKeyStore {
         })
       )?.id;
 
+    // İlk kurulumda henüz işletme kaydı yoksa geçici olarak bellekte tut.
     if (!targetBusinessId) {
-      throw new HttpError(
-        400,
-        'VALIDATION_ERROR',
-        'Lisans anahtarını kaydetmek için işletme kaydı bulunamadı.',
-      );
+      this.fallbackKey = trimmed.length > 0 ? trimmed : null;
+      return;
     }
 
     await this.db.$transaction(async (tx) => {
@@ -68,6 +72,7 @@ export class PrismaLicenseKeyStore implements LicenseKeyStore {
         update: { values: next },
       });
     });
+    this.fallbackKey = null;
   }
 }
 
