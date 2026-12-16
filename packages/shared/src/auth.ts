@@ -87,6 +87,7 @@ export const API_ERROR_CODES = [
   'CONFLICT',
   'FORBIDDEN',
   'LICENSE_INVALID',
+  'LICENSE_ALREADY_ACTIVE',
 ] as const;
 export type ApiErrorCode = (typeof API_ERROR_CODES)[number];
 

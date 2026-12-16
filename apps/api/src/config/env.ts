@@ -333,7 +333,7 @@ export function parseEnv(source: Record<string, string | undefined>): Env {
         productId: env.LICENSE_PRODUCT_ID,
         packageId: env.LICENSE_PACKAGE_ID,
         expectedKey: env.LICENSE_EXPECTED_KEY,
-        cacheTtlMs: (env.LICENSE_CACHE_TTL_SECONDS ?? 15) * 1000,
+        cacheTtlMs: (env.LICENSE_CACHE_TTL_SECONDS ?? 60) * 1000,
         graceMs: (env.LICENSE_GRACE_HOURS ?? 24) * 60 * 60 * 1000,
       };
     })(),

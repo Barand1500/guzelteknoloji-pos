@@ -33,7 +33,7 @@ describe('Lisans ortam değişkenleri ve domain normalizasyonu', () => {
     });
     expect(prod.license.enabled).toBe(true);
     expect(prod.license.apiUrl).toBe('https://lic.guzelteknoloji.com/api/erisim/paket-kontrol');
-    expect(prod.license.cacheTtlMs).toBe(15_000);
+    expect(prod.license.cacheTtlMs).toBe(60_000);
     expect(prod.license.graceMs).toBe(24 * 60 * 60 * 1000);
 
     const prodDisabled = parseEnv({
@@ -363,6 +363,163 @@ describe('LicenseService Mod A ve Mod B', () => {
     expect(hardDenied.graceMode).toBe(false);
     expect(hardDenied.reason).toBe('LICENSE_EXPIRED');
   });
+
+  it('Europe/Istanbul saat dilimine göre tarih sınırlarını değerlendirir', async () => {
+    // UTC: 2026-12-15 21:30 -> Europe/Istanbul (UTC+3): 2026-12-16 00:30
+    const nowMs = Date.parse('2026-12-15T21:30:00Z');
+    const records: Record<string, unknown>[] = [
+      {
+        domain: 'pos.example.com',
+        lisans_anahtari: 'KEY-IST',
+        durum: 'aktif',
+        baslangic_tarihi: '2026-12-01',
+        bitis_tarihi: '2026-12-15',
+        suresiz: 0,
+      },
+    ];
+    const fakeFetch = vi.fn(async (input: Parameters<typeof fetch>[0]) => {
+      if (String(input).endsWith('/api/yetki/giris')) {
+        return jsonRes(200, { basarili: true, token: 't' });
+      }
+      return jsonRes(200, { basarili: true, veri: records });
+    }) as unknown as typeof fetch;
+
+    const env = testEnv({
+      LICENSE_ENABLED: 'true',
+      LICENSE_DOMAIN: 'pos.example.com',
+      LICENSE_AUTH_EMAIL: 'bot@example.com',
+      LICENSE_AUTH_PASSWORD: 'pw',
+      LICENSE_EXPECTED_KEY: 'KEY-IST',
+    });
+
+    const svc = new LicenseService(
+      env.license,
+      new InMemoryLicenseKeyStore(),
+      createLogger('silent'),
+      fakeFetch,
+      () => nowMs,
+    );
+
+    expect((await svc.getStatus({ forceRefresh: true })).reason).toBe('LICENSE_EXPIRED');
+
+    records[0] = {
+      domain: 'pos.example.com',
+      lisans_anahtari: 'KEY-IST',
+      durum: 'aktif',
+      baslangic_tarihi: '2026-12-16',
+      bitis_tarihi: '2026-12-20',
+      suresiz: 0,
+    };
+    const started = await svc.getStatus({ forceRefresh: true });
+    expect(started.valid).toBe(true);
+    expect(started.reason).toBe('OK');
+  });
+
+  it('Grace Period kaydını en fazla 15 dakikada bir DB storea yazar ve sunucu yeniden başlasa da korur', async () => {
+    let nowMs = Date.parse('2026-12-15T10:00:00Z');
+    let mode: 'ok' | 'down' | 'expired' = 'ok';
+
+    const fakeFetch = vi.fn(async () => {
+      if (mode === 'down') throw new Error('ECONNREFUSED');
+      if (mode === 'expired') {
+        return jsonRes(200, {
+          basarili: true,
+          erisim_var: true,
+          veri: {
+            musteri: { sirket_adi: 'Güzel Teknoloji' },
+            lisans: {
+              lisans_anahtari: 'KEY-PERSIST',
+              durum: 'aktif',
+              baslangic_tarihi: '2025-01-01',
+              bitis_tarihi: '2026-01-01',
+              suresiz: 0,
+            },
+          },
+        });
+      }
+      return jsonRes(200, {
+        basarili: true,
+        erisim_var: true,
+        veri: {
+          musteri: { sirket_adi: 'Güzel Teknoloji' },
+          lisans: {
+            lisans_anahtari: 'KEY-PERSIST',
+            durum: 'aktif',
+            baslangic_tarihi: '2026-01-01',
+            bitis_tarihi: '2027-01-01',
+            suresiz: 0,
+          },
+        },
+      });
+    }) as unknown as typeof fetch;
+
+    const env = testEnv({
+      LICENSE_ENABLED: 'true',
+      LICENSE_DOMAIN: 'pos.guzelteknoloji.com',
+      LICENSE_API_KEY: 'k',
+      LICENSE_EXPECTED_KEY: 'KEY-PERSIST',
+      LICENSE_CACHE_TTL_SECONDS: '60',
+      LICENSE_GRACE_HOURS: '24',
+    });
+
+    const store = new InMemoryLicenseKeyStore();
+    const setLastValidSpy = vi.spyOn(store, 'setLastValid');
+
+    const svc1 = new LicenseService(
+      env.license,
+      store,
+      createLogger('silent'),
+      fakeFetch,
+      () => nowMs,
+    );
+
+    // İlk başarılı kontrolde store'a yazar
+    expect((await svc1.getStatus()).valid).toBe(true);
+    expect(setLastValidSpy).toHaveBeenCalledTimes(1);
+
+    // 5 dakika sonra tekrar kontrol: cache dolmuş olsa da 15 dakika geçmediği için DB'ye tekrar yazmaz
+    nowMs += 5 * 60 * 1000;
+    expect((await svc1.getStatus()).valid).toBe(true);
+    expect(setLastValidSpy).toHaveBeenCalledTimes(1);
+
+    // 16 dakika sonra tekrar kontrol: 15 dakika dolduğu için DB'ye yazar
+    nowMs += 11 * 60 * 1000;
+    expect((await svc1.getStatus()).valid).toBe(true);
+    expect(setLastValidSpy).toHaveBeenCalledTimes(2);
+
+    // Sunucu yeniden başlatılır (yeni LicenseService örneği, RAM boş) ve lic erişilemez
+    mode = 'down';
+    nowMs += 2 * 60 * 60 * 1000;
+    const svc2 = new LicenseService(
+      env.license,
+      store,
+      createLogger('silent'),
+      fakeFetch,
+      () => nowMs,
+    );
+    const restartedGrace = await svc2.getStatus();
+    expect(restartedGrace.valid).toBe(true);
+    expect(restartedGrace.graceMode).toBe(true);
+    expect(restartedGrace.reason).toBe('GRACE_MODE');
+    expect(restartedGrace.companyName).toBe('Güzel Teknoloji');
+
+    // 24 saat tolerans dolunca geçersiz olur
+    nowMs += 23 * 60 * 60 * 1000;
+    const afterGrace = await svc2.getStatus();
+    expect(afterGrace.valid).toBe(false);
+    expect(afterGrace.reason).toBe('LICENSE_SERVER_UNREACHABLE');
+
+    // Tekrar geçerli olup sonra kesin ret gelirse DB kaydı temizlenir
+    mode = 'ok';
+    nowMs += 60_000;
+    expect((await svc2.getStatus()).valid).toBe(true);
+
+    mode = 'expired';
+    nowMs += 60_000;
+    const denied = await svc2.getStatus();
+    expect(denied.valid).toBe(false);
+    expect(await store.getLastValid()).toBeNull();
+  });
 });
 
 describe('API lisans koruması ve /public/license + /license/info uçları', () => {
@@ -430,12 +587,13 @@ describe('API lisans koruması ve /public/license + /license/info uçları', () 
     expect(activated.body).not.toHaveProperty('expectedKey');
     expect(await store.getExpectedKey()).toBe('VALID-KEY-999');
 
-    // Lisans zaten aktifken açık aktivasyon ucu 409 CONFLICT döner
+    // Lisans zaten aktifken açık aktivasyon ucu 409 LICENSE_ALREADY_ACTIVE döner
     const alreadyActive = await request(app)
       .post('/api/public/license/activate')
       .set(jsonHeaders)
       .send({ expectedKey: 'VALID-KEY-999' });
     expect(alreadyActive.status).toBe(409);
+    expect(alreadyActive.body.error.code).toBe('LICENSE_ALREADY_ACTIVE');
 
     const unblocked = await request(app).get('/api/auth/providers');
     expect(unblocked.status).toBe(200);

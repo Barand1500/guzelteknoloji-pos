@@ -77,10 +77,11 @@ export function createPublicLicenseRouter(service: LicenseService, env: Env): Ro
 
   router.post('/activate', activateLimiter, async (req, res) => {
     // Açık aktivasyon yalnızca lisans kilitliyken çalışır; aktif lisansı yalnızca Admin değiştirebilir.
-    if (!service.isEnabled() || (await service.getStatus()).valid) {
+    const current = await service.getStatus();
+    if (!current.enabled || current.valid) {
       throw new HttpError(
         409,
-        'CONFLICT',
+        'LICENSE_ALREADY_ACTIVE',
         'Lisans zaten aktif. Anahtarı değiştirmek için Ayarlar > Lisans ekranını kullanın.',
       );
     }

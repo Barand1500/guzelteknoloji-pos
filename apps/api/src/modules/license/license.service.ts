@@ -3,10 +3,11 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import { normalizeLicenseDomain, type Env } from '../../config/env';
 import { HttpError } from '../../lib/http-error';
 import type { Logger } from '../../lib/logger';
-import type { LicenseKeyStore } from './license.store';
+import type { LicenseKeyStore, PersistedLicenseGrace } from './license.store';
 
 const JWT_CACHE_TTL_MS = 20 * 60 * 60 * 1000;
 const REQUEST_TIMEOUT_MS = 10_000;
+const GRACE_PERSIST_INTERVAL_MS = 15 * 60 * 1000;
 
 class LicenseServerError extends Error {
   constructor(message: string) {
@@ -77,6 +78,11 @@ function toYmd(raw: unknown): string | null {
   if (typeof raw !== 'string') return null;
   const trimmed = raw.trim();
   if (!trimmed) return null;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return trimmed;
+  if (/[zZ]|[+-]\d{2}:?\d{2}$/.test(trimmed)) {
+    const parsed = Date.parse(trimmed);
+    return Number.isFinite(parsed) ? todayYmd(parsed) : null;
+  }
   const direct = /^(\d{4}-\d{2}-\d{2})/.exec(trimmed);
   if (direct?.[1]) return direct[1];
   const parsed = Date.parse(trimmed);
@@ -114,7 +120,8 @@ function extractMetadata(
 export class LicenseService {
   private cachedJwt: { token: string; expiresAtMs: number } | null = null;
   private cache: { status: PublicLicenseStatus; expiresAtMs: number } | null = null;
-  private lastValid: { status: PublicLicenseStatus; validAtMs: number } | null = null;
+  private lastValid: PersistedLicenseGrace | null = null;
+  private lastPersistedValidAtMs: number | null = null;
   private inFlight: Promise<PublicLicenseStatus> | null = null;
 
   constructor(
@@ -234,7 +241,6 @@ export class LicenseService {
       throw new HttpError(400, 'VALIDATION_ERROR', result.message);
     }
 
-    await this.store.setExpectedKey(trimmedKey, businessId);
     const nowMs = this.now();
     const activeStatus: PublicLicenseStatus = {
       ...result,
@@ -242,9 +248,15 @@ export class LicenseService {
       checkedAt: new Date(nowMs).toISOString(),
       graceMode: false,
     };
+    const grace: PersistedLicenseGrace | undefined = this.config.enabled
+      ? { status: activeStatus, validAtMs: nowMs }
+      : undefined;
 
-    if (this.config.enabled) {
-      this.lastValid = { status: activeStatus, validAtMs: nowMs };
+    await this.store.setExpectedKey(trimmedKey, businessId, grace);
+
+    if (this.config.enabled && grace) {
+      this.lastValid = grace;
+      this.lastPersistedValidAtMs = nowMs;
       this.cache = { status: activeStatus, expiresAtMs: nowMs + this.config.cacheTtlMs };
     } else {
       this.cache = null;
@@ -255,6 +267,15 @@ export class LicenseService {
       expectedKey: trimmedKey,
       keySource: 'database',
     };
+  }
+
+  private async persistLastValid(grace: PersistedLicenseGrace | null): Promise<void> {
+    try {
+      await this.store.setLastValid(grace);
+      this.lastPersistedValidAtMs = grace ? grace.validAtMs : null;
+    } catch (error) {
+      this.logger.warn({ err: error }, 'Lisans tolerans kaydı veritabanına yazılamadı');
+    }
   }
 
   private async computeStatus(): Promise<PublicLicenseStatus> {
@@ -274,6 +295,8 @@ export class LicenseService {
     const { expectedKey } = await this.resolveKey();
     if (!expectedKey) {
       this.lastValid = null;
+      this.lastPersistedValidAtMs = null;
+      await this.persistLastValid(null);
       const status = this.emptyStatus({
         enabled: true,
         valid: false,
@@ -288,14 +311,33 @@ export class LicenseService {
       const status = await this.checkRemote(expectedKey);
       if (status.valid) {
         this.lastValid = { status, validAtMs: nowMs };
+        if (
+          this.lastPersistedValidAtMs === null ||
+          nowMs - this.lastPersistedValidAtMs >= GRACE_PERSIST_INTERVAL_MS
+        ) {
+          await this.persistLastValid({ status, validAtMs: nowMs });
+        }
       } else {
         // Lisans sunucusundan gelen kesin redlerde grace mode uygulanmaz.
         this.lastValid = null;
+        this.lastPersistedValidAtMs = null;
+        await this.persistLastValid(null);
       }
       this.cache = { status, expiresAtMs: nowMs + this.config.cacheTtlMs };
       return status;
     } catch (error) {
       this.logger.warn({ err: error }, 'Lisans sunucusu kontrolü başarısız');
+      if (!this.lastValid) {
+        try {
+          const persisted = await this.store.getLastValid();
+          if (persisted && persisted.status.domain === this.config.domain) {
+            this.lastValid = persisted;
+            this.lastPersistedValidAtMs = persisted.validAtMs;
+          }
+        } catch (readError) {
+          this.logger.warn({ err: readError }, 'Lisans tolerans kaydı veritabanından okunamadı');
+        }
+      }
       if (this.lastValid && nowMs - this.lastValid.validAtMs < this.config.graceMs) {
         const graceStatus: PublicLicenseStatus = {
           ...this.lastValid.status,
