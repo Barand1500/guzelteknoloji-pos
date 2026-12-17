@@ -1,9 +1,13 @@
+import express from 'express';
 import request from 'supertest';
 import { describe, expect, it, vi } from 'vitest';
 import { normalizeLicenseDomain, parseEnv } from '../config/env';
 import { createLogger } from '../lib/logger';
+import type { PrismaClient } from '../lib/prisma';
+import { errorHandler } from '../middleware/error-handler';
 import { LicenseService } from '../modules/license/license.service';
 import { InMemoryLicenseKeyStore } from '../modules/license/license.store';
+import { createWorkspaceRouter } from '../modules/workspace/workspace.routes';
 import { APP_URL, buildTestApp, cookiesFrom, seedPasswordUser, testEnv } from './helpers';
 
 const jsonHeaders = { Origin: APP_URL, 'Content-Type': 'application/json' };
@@ -762,6 +766,7 @@ describe('API lisans koruması ve /public/license + /license/info uçları', () 
       licenseStore: store,
       licenseFetch: fakeFetch,
       licenseAdminCheck: (user) => user.email === 'owner@example.com',
+      licenseActiveStaffCount: () => 4,
     });
 
     await seedPasswordUser(repo, 'owner@example.com', 'Dogru-Sifre-123');
@@ -789,6 +794,7 @@ describe('API lisans koruması ve /public/license + /license/info uçları', () 
     expect(info.status).toBe(200);
     expect(info.body.expectedKey).toBe('KEY-OLD');
     expect(info.body.keySource).toBe('database');
+    expect(info.body.usage).toEqual({ activeStaffCount: 4 });
     expect(info.body).not.toHaveProperty('apiKey');
     expect(info.body).not.toHaveProperty('authEmail');
     expect(info.body).not.toHaveProperty('authPassword');
@@ -819,6 +825,442 @@ describe('API lisans koruması ve /public/license + /license/info uçları', () 
       .send({ expectedKey: 'KEY-NEW' });
     expect(goodUpdate.status).toBe(200);
     expect(goodUpdate.body.expectedKey).toBe('KEY-NEW');
+    expect(goodUpdate.body.usage).toEqual({ activeStaffCount: 4 });
     expect(await store.getExpectedKey()).toBe('KEY-NEW');
+  });
+});
+
+describe('Şablon bazlı özellikler (Kullanıcı Limiti, Demo, IP ve Dinamik Doğrulama)', () => {
+  it('şablonda özellik tanımlı değilken (lic kullanici_sayisi=1 dönse bile) limit/demo/güvenlik uygulamaz', async () => {
+    const nowMs = Date.parse('2026-12-17T10:00:00Z');
+    const fakeFetch = vi.fn(async (input: Parameters<typeof fetch>[0]) => {
+      const url = String(input);
+      if (url.endsWith('/api/yetki/giris')) return jsonRes(200, { basarili: true, token: 't' });
+      if (url.endsWith('/api/sablonlar')) {
+        return jsonRes(200, {
+          basarili: true,
+          veri: [{ id: 10, ozellikler: [] }],
+        });
+      }
+      return jsonRes(200, {
+        basarili: true,
+        veri: [
+          {
+            domain: 'pos.example.com',
+            sablon_id: 10,
+            lisans_anahtari: 'KEY-PLAIN',
+            durum: 'aktif',
+            baslangic_tarihi: '2026-01-01',
+            suresiz: 1,
+            kullanici_sayisi: 1,
+            ek_kullanici: 0,
+            ip_adresi: '1.2.3.4',
+          },
+        ],
+      });
+    }) as unknown as typeof fetch;
+
+    const env = testEnv({
+      LICENSE_ENABLED: 'true',
+      LICENSE_DOMAIN: 'pos.example.com',
+      LICENSE_AUTH_EMAIL: 'bot@example.com',
+      LICENSE_AUTH_PASSWORD: 'pw',
+      LICENSE_EXPECTED_KEY: 'KEY-PLAIN',
+    });
+
+    const svc = new LicenseService(
+      env.license,
+      new InMemoryLicenseKeyStore(),
+      createLogger('silent'),
+      fakeFetch,
+      () => nowMs,
+    );
+
+    const status = await svc.getStatus({ clientIp: '9.9.9.9' });
+    expect(status.valid).toBe(true);
+    expect(status.features.maxUsers).toBeNull();
+    expect(status.features.minUsers).toBeNull();
+    expect(status.features.demo.active).toBe(false);
+    expect(status.features.security.enabled).toBe(false);
+  });
+
+  it('Mod A /api/sablonlar 5 dk önbellekler ve şablon ucu çökerse akışı bozmaz', async () => {
+    let nowMs = Date.parse('2026-12-17T10:00:00Z');
+    let templateCalls = 0;
+    let templateFail = false;
+
+    const fakeFetch = vi.fn(async (input: Parameters<typeof fetch>[0]) => {
+      const url = String(input);
+      if (url.endsWith('/api/yetki/giris')) return jsonRes(200, { basarili: true, token: 't' });
+      if (url.endsWith('/api/sablonlar')) {
+        templateCalls++;
+        if (templateFail) return jsonRes(500, { basarili: false });
+        return jsonRes(200, {
+          basarili: true,
+          veri: [
+            {
+              id: 22,
+              ozellikler: [{ kod: 'kullanici_sayisi', deger: { min: 1, max: 10 } }],
+            },
+          ],
+        });
+      }
+      return jsonRes(200, {
+        basarili: true,
+        veri: [
+          {
+            domain: 'pos.example.com',
+            sablon_id: 22,
+            lisans_anahtari: 'KEY-TPL',
+            durum: 'aktif',
+            baslangic_tarihi: '2026-01-01',
+            suresiz: 1,
+            kullanici_sayisi: 3,
+            ek_kullanici: 2,
+          },
+        ],
+      });
+    }) as unknown as typeof fetch;
+
+    const env = testEnv({
+      LICENSE_ENABLED: 'true',
+      LICENSE_DOMAIN: 'pos.example.com',
+      LICENSE_AUTH_EMAIL: 'bot@example.com',
+      LICENSE_AUTH_PASSWORD: 'pw',
+      LICENSE_EXPECTED_KEY: 'KEY-TPL',
+      LICENSE_CACHE_TTL_SECONDS: '60',
+    });
+
+    const svc = new LicenseService(
+      env.license,
+      new InMemoryLicenseKeyStore(),
+      createLogger('silent'),
+      fakeFetch,
+      () => nowMs,
+    );
+
+    const first = await svc.getStatus();
+    expect(first.valid).toBe(true);
+    expect(first.features.maxUsers).toBe(5);
+    expect(first.features.minUsers).toBe(1);
+    expect(templateCalls).toBe(1);
+
+    // 2 dakika sonra lisans cache dolar ama şablon 5 dk önbellekten okunur
+    nowMs += 2 * 60_000;
+    expect((await svc.getStatus()).features.maxUsers).toBe(5);
+    expect(templateCalls).toBe(1);
+
+    // 6 dakika sonra şablon önbelleği biter, /api/sablonlar 500 döner -> lisans yine geçerli kalır
+    nowMs += 4 * 60_000;
+    templateFail = true;
+    const fallback = await svc.getStatus();
+    expect(fallback.valid).toBe(true);
+    expect(fallback.features.maxUsers).toBeNull();
+    expect(templateCalls).toBe(2);
+  });
+
+  it('demo_suresi ve lisans_tipi_adi ile demo bilgisi + X-License-Demo headerları döner', async () => {
+    const nowMs = Date.parse('2026-12-17T10:00:00Z');
+    const fakeFetch = vi.fn(async () =>
+      jsonRes(200, {
+        basarili: true,
+        erisim_var: true,
+        veri: {
+          musteri: { sirket_adi: 'Demo Firma' },
+          lisans: {
+            lisans_anahtari: 'DEMO-KEY',
+            durum: 'aktif',
+            baslangic_tarihi: '2026-12-10',
+            bitis_tarihi: '2026-12-24',
+            suresiz: 0,
+            kullanim_gunu: 14,
+            ozellikler: [{ kod: 'demo_suresi', deger: { gun: 14 } }],
+          },
+        },
+      }),
+    ) as unknown as typeof fetch;
+
+    const { app } = buildTestApp({
+      env: {
+        LICENSE_ENABLED: 'true',
+        LICENSE_DOMAIN: 'pos.example.com',
+        LICENSE_API_KEY: 'api-key',
+        LICENSE_EXPECTED_KEY: 'DEMO-KEY',
+      },
+      licenseFetch: fakeFetch,
+    });
+
+    const pub = await request(app).get('/api/public/license');
+    expect(pub.status).toBe(200);
+    expect(pub.body.features.demo.active).toBe(true);
+    expect(pub.body.features.demo.days).toBe(14);
+    expect(typeof pub.body.features.demo.remainingDays).toBe('number');
+
+    const providers = await request(app).get('/api/auth/providers');
+    expect(providers.status).toBe(200);
+    expect(providers.headers['x-license-demo']).toBe('1');
+    expect(providers.headers['x-license-demo-days']).toBe('14');
+    expect(providers.headers['x-license-demo-remaining']).toBeDefined();
+
+    // Doğrudan LicenseService birim testi (sabit saatle remainingDays doğrulaması)
+    const env = testEnv({
+      LICENSE_ENABLED: 'true',
+      LICENSE_DOMAIN: 'pos.example.com',
+      LICENSE_API_KEY: 'api-key',
+      LICENSE_EXPECTED_KEY: 'DEMO-KEY',
+    });
+    const svc = new LicenseService(
+      env.license,
+      new InMemoryLicenseKeyStore(),
+      createLogger('silent'),
+      fakeFetch,
+      () => nowMs,
+    );
+    const fixedStatus = await svc.getStatus();
+    expect(fixedStatus.features.demo).toEqual({ active: true, days: 14, remainingDays: 7 });
+  });
+
+  it('guvenlik: ip_kisitlama dış IPyi engeller, localhost ve boş ip_adresi durumunda izin verir, dinamik grace uygular', async () => {
+    let nowMs = Date.parse('2026-12-17T10:00:00Z');
+    let allowedIpStr = '203.0.113.10, 198.51.100.5';
+    let periodDays = 3;
+    let down = false;
+
+    const fakeFetch = vi.fn(async () => {
+      if (down) throw new Error('ECONNREFUSED');
+      return jsonRes(200, {
+        basarili: true,
+        erisim_var: true,
+        veri: {
+          musteri: { sirket_adi: 'Güvenli Firma' },
+          lisans: {
+            lisans_anahtari: 'SEC-KEY',
+            durum: 'aktif',
+            baslangic_tarihi: '2026-01-01',
+            suresiz: 1,
+            ip_adresi: allowedIpStr,
+            moduller: {
+              sablon_verileri: {
+                guvenlik: {
+                  ip_kisitlama: true,
+                  online_dogrulama: true,
+                  dogrulama_periyot_gun: periodDays,
+                  mac_kontrolu: true,
+                  max_cihaz: 4,
+                },
+              },
+            },
+          },
+        },
+      });
+    }) as unknown as typeof fetch;
+
+    const { app } = buildTestApp({
+      env: {
+        LICENSE_ENABLED: 'true',
+        LICENSE_DOMAIN: 'pos.example.com',
+        LICENSE_API_KEY: 'k',
+        LICENSE_EXPECTED_KEY: 'SEC-KEY',
+        TRUST_PROXY: '1',
+      },
+      licenseFetch: fakeFetch,
+    });
+
+    // İzinli IP -> geçer
+    const allowedRes = await request(app)
+      .get('/api/auth/providers')
+      .set('X-Forwarded-For', '203.0.113.10');
+    expect(allowedRes.status).toBe(200);
+
+    // Dış IP -> 403 LICENSE_INVALID + IP_NOT_ALLOWED
+    const blockedRes = await request(app)
+      .get('/api/auth/providers')
+      .set('X-Forwarded-For', '192.0.2.99');
+    expect(blockedRes.status).toBe(403);
+    expect(blockedRes.body.code).toBe('LICENSE_INVALID');
+    expect(blockedRes.body.details.reason).toBe('IP_NOT_ALLOWED');
+
+    const blockedPub = await request(app)
+      .get('/api/public/license')
+      .set('X-Forwarded-For', '192.0.2.99');
+    expect(blockedPub.status).toBe(200);
+    expect(blockedPub.body.valid).toBe(false);
+    expect(blockedPub.body.reason).toBe('IP_NOT_ALLOWED');
+
+    // Localhost (127.0.0.1) her zaman izinli
+    const localRes = await request(app)
+      .get('/api/auth/providers')
+      .set('X-Forwarded-For', '::ffff:127.0.0.1');
+    expect(localRes.status).toBe(200);
+
+    // ip_adresi boşsa fail-safe engellemez
+    allowedIpStr = '';
+    const failSafePub = await request(app)
+      .get('/api/public/license?refresh=1')
+      .set('X-Forwarded-For', '192.0.2.99');
+    expect(failSafePub.body.valid).toBe(true);
+
+    // Dinamik doğrulama periyodu (3 gün = 72 saat tolerans)
+    const env = testEnv({
+      LICENSE_ENABLED: 'true',
+      LICENSE_DOMAIN: 'pos.example.com',
+      LICENSE_API_KEY: 'k',
+      LICENSE_EXPECTED_KEY: 'SEC-KEY',
+      LICENSE_GRACE_HOURS: '24',
+    });
+    const svc = new LicenseService(
+      env.license,
+      new InMemoryLicenseKeyStore(),
+      createLogger('silent'),
+      fakeFetch,
+      () => nowMs,
+    );
+    expect((await svc.getStatus()).features.security).toMatchObject({
+      enabled: true,
+      onlineVerification: true,
+      verificationPeriodDays: 3,
+      macCheck: true,
+      maxDevices: 4,
+    });
+
+    // 48 saat sonra lic çökse bile 72 saatlik tolerans içinde kalır
+    down = true;
+    nowMs += 48 * 60 * 60 * 1000;
+    const grace72 = await svc.getStatus();
+    expect(grace72.valid).toBe(true);
+    expect(grace72.reason).toBe('GRACE_MODE');
+
+    // dogrulama_periyot_gun = 0 iken tolerans 0 saattir -> anında red
+    down = false;
+    periodDays = 0;
+    nowMs += 60_000;
+    expect((await svc.getStatus({ forceRefresh: true })).valid).toBe(true);
+    down = true;
+    nowMs += 120_000;
+    const zeroGrace = await svc.getStatus();
+    expect(zeroGrace.valid).toBe(false);
+    expect(zeroGrace.reason).toBe('SERVER_UNREACHABLE');
+  });
+
+  it('panel kullanıcı oluşturma ve pasiften aktife almada maxUsers sınırını uygular (403 LICENSE_USER_LIMIT_REACHED)', async () => {
+    const fakeFetch = vi.fn(async () =>
+      jsonRes(200, {
+        basarili: true,
+        erisim_var: true,
+        veri: {
+          lisans: {
+            lisans_anahtari: 'USER-LIMIT-KEY',
+            durum: 'aktif',
+            baslangic_tarihi: '2026-01-01',
+            suresiz: 1,
+            kullanici_sayisi: 2,
+            ozellikler: [{ kod: 'kullanici_sayisi', deger: { min: 1, max: 5 } }],
+          },
+        },
+      }),
+    ) as unknown as typeof fetch;
+
+    const env = testEnv({
+      LICENSE_ENABLED: 'true',
+      LICENSE_DOMAIN: 'pos.example.com',
+      LICENSE_API_KEY: 'k',
+      LICENSE_EXPECTED_KEY: 'USER-LIMIT-KEY',
+    });
+    const licenseService = new LicenseService(
+      env.license,
+      new InMemoryLicenseKeyStore(),
+      createLogger('silent'),
+      fakeFetch,
+    );
+
+    let activeCount = 2;
+    let memberActive = false;
+    const tx = {
+      $queryRaw: vi.fn(),
+      isletmeRolu: {
+        findFirst: vi.fn().mockResolvedValue({
+          id: 10,
+          name: 'Kasiyer',
+          permissions: [{ resource: 'products', read: true, save: false, delete: false }],
+        }),
+      },
+      isletmeUyesi: {
+        count: vi.fn(async () => activeCount),
+        findUnique: vi.fn().mockResolvedValue(null),
+        findFirst: vi.fn(async () => ({
+          id: 55,
+          userId: 99,
+          durum: memberActive,
+          name: 'Eski Personel',
+          role: { name: 'Kasiyer', permissions: [] },
+        })),
+        create: vi.fn(async () => ({ id: 77 })),
+        update: vi.fn(async () => ({ id: 55 })),
+      },
+      kullanici: { findUnique: vi.fn().mockResolvedValue(null) },
+    };
+    const db = {
+      ...tx,
+      $transaction: async (fn: (t: typeof tx) => Promise<unknown>) => fn(tx),
+    } as unknown as PrismaClient;
+
+    const server = express();
+    server.use(express.json());
+    server.use((_req, res, next) => {
+      res.locals.workspace = {
+        business: { id: 1, name: 'İşletme' },
+        user: { id: 7, name: 'Sahip', email: 'owner@example.com' },
+        owner: true,
+        ownerId: 7,
+        permissions: [],
+      };
+      res.locals.auditChanges = [];
+      next();
+    });
+    server.use(
+      createWorkspaceRouter(
+        db,
+        env,
+        { hash: async () => '', verify: async () => true },
+        licenseService,
+      ),
+    );
+    server.use(errorHandler(createLogger('silent')));
+
+    // Sınır (2) doluyken aktif kullanıcı ekleme -> 403 LICENSE_USER_LIMIT_REACHED
+    const blockedCreate = await request(server)
+      .post('/kullanicilar')
+      .send({ name: 'Yeni', email: 'yeni@example.com', roleId: 10, active: true });
+    expect(blockedCreate.status).toBe(403);
+    expect(blockedCreate.body.error.code).toBe('LICENSE_USER_LIMIT_REACHED');
+    expect(blockedCreate.body.error.message).toContain('(2)');
+
+    // Pasif kullanıcı ekleme limite takılmaz
+    const passiveCreate = await request(server)
+      .post('/kullanicilar')
+      .send({ name: 'Pasif', email: 'pasif@example.com', roleId: 10, active: false });
+    expect(passiveCreate.status).toBe(201);
+
+    // Pasif kullanıcıyı tekrar aktif etme -> 403 LICENSE_USER_LIMIT_REACHED
+    memberActive = false;
+    const blockedReactivate = await request(server)
+      .post('/kullanicilar/55')
+      .send({ name: 'Eski Personel', roleId: 10, active: true });
+    expect(blockedReactivate.status).toBe(403);
+    expect(blockedReactivate.body.error.code).toBe('LICENSE_USER_LIMIT_REACHED');
+
+    // Zaten aktif kullanıcıyı düzenleme engellenmez
+    memberActive = true;
+    const editActive = await request(server)
+      .post('/kullanicilar/55')
+      .send({ name: 'Aktif Personel', roleId: 10, active: true });
+    expect(editActive.status).toBe(204);
+
+    // 1 kişi düşünce yeni aktif kullanıcı eklenebilir
+    activeCount = 1;
+    const allowedCreate = await request(server)
+      .post('/kullanicilar')
+      .send({ name: 'Yeni', email: 'yeni2@example.com', roleId: 10, active: true });
+    expect(allowedCreate.status).toBe(201);
   });
 });

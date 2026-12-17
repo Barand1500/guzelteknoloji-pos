@@ -73,7 +73,7 @@ export function createPublicLicenseRouter(service: LicenseService, env: Env): Ro
   router.get('/', statusLimiter, async (req, res) => {
     const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
     res.set('Cache-Control', 'no-store');
-    res.json(await service.getStatus({ forceRefresh }));
+    res.json(await service.getStatus({ forceRefresh, clientIp: req.ip }));
   });
 
   router.post('/activate', activateLimiter, async (req, res) => {
@@ -103,6 +103,7 @@ export function createPublicLicenseRouter(service: LicenseService, env: Env): Ro
       unlimited: saved.unlimited,
       checkedAt: saved.checkedAt,
       graceMode: saved.graceMode,
+      features: saved.features,
     };
     res.set('Cache-Control', 'no-store');
     res.json(publicStatus);
@@ -116,6 +117,7 @@ export function createLicenseAdminRouter(
   verifier: LicenseAdminVerifier,
   env: Env,
   catalogDb?: PrismaClient,
+  getActiveStaffCount?: () => number | Promise<number>,
 ): Router {
   const router = Router();
   const infoLimiter = createRateLimiter({
@@ -129,16 +131,35 @@ export function createLicenseAdminRouter(
     limit: 20,
   });
 
+  async function resolveActiveStaffCount(businessId?: number): Promise<number> {
+    if (catalogDb) {
+      return catalogDb.isletmeUyesi.count({
+        where: {
+          ...(businessId !== undefined ? { businessId } : {}),
+          durum: true,
+        },
+      });
+    }
+    if (getActiveStaffCount) return getActiveStaffCount();
+    return 0;
+  }
+
   router.get('/info', infoLimiter, async (req, res) => {
-    await verifier.verifySession(req);
+    const admin = await verifier.verifySession(req);
+    const activeStaffCount = await resolveActiveStaffCount(admin.businessId);
     res.set('Cache-Control', 'no-store');
-    res.json(await service.getAdminInfo());
+    res.json(await service.getAdminInfo(activeStaffCount));
   });
 
   router.put('/info', updateLimiter, async (req, res) => {
     const admin = await verifier.verifySession(req);
     const input = licenseUpdateSchema.parse(req.body);
-    const updated = await service.verifyAndSaveKey(input.expectedKey, admin.businessId);
+    const activeStaffCount = await resolveActiveStaffCount(admin.businessId);
+    const updated = await service.verifyAndSaveKey(
+      input.expectedKey,
+      admin.businessId,
+      activeStaffCount,
+    );
 
     if (catalogDb && admin.businessId) {
       await catalogDb.islemLogu

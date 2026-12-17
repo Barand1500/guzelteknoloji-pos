@@ -86,6 +86,7 @@ export interface AppDeps {
   licenseStore?: LicenseKeyStore;
   licenseFetch?: typeof fetch;
   licenseAdminCheck?: (user: UserRecord) => boolean | Promise<boolean>;
+  licenseActiveStaffCount?: () => number | Promise<number>;
 }
 
 export function createApp(deps: AppDeps): Express {
@@ -134,7 +135,14 @@ export function createApp(deps: AppDeps): Express {
 
   // Yalnızca ayrı domain dağıtımında anlamlıdır; tek origin'de etkisizdir.
   if (env.allowedOrigins.length > 1) {
-    app.use('/api', cors({ origin: env.allowedOrigins, credentials: true }));
+    app.use(
+      '/api',
+      cors({
+        origin: env.allowedOrigins,
+        credentials: true,
+        exposedHeaders: ['X-License-Demo', 'X-License-Demo-Days', 'X-License-Demo-Remaining'],
+      }),
+    );
   }
 
   app.use(requestLogger(logger));
@@ -194,12 +202,18 @@ export function createApp(deps: AppDeps): Express {
   app.use('/api', createLicenseGuard(licenseService));
   app.use(
     '/api/license',
-    createLicenseAdminRouter(licenseService, licenseVerifier, env, deps.catalogDb),
+    createLicenseAdminRouter(
+      licenseService,
+      licenseVerifier,
+      env,
+      deps.catalogDb,
+      deps.licenseActiveStaffCount,
+    ),
   );
   if (deps.catalogDb) app.use('/api/site-feed', createMerchantFeedRouter(deps.catalogDb, env));
   if (deps.catalogDb) {
     app.use(workspaceMiddleware(deps.catalogDb, env, service, logger));
-    app.use('/api/hesap', createWorkspaceRouter(deps.catalogDb, env, deps.hasher));
+    app.use('/api/hesap', createWorkspaceRouter(deps.catalogDb, env, deps.hasher, licenseService));
     app.get(
       '/api/auth/google/callback',
       createRateLimiter({ enabled: env.rateLimitEnabled, windowMs: 60000, limit: 20 }),

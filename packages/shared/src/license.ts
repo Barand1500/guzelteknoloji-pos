@@ -14,7 +14,52 @@ export type LicenseStatusReason =
   | 'NOT_CONFIGURED'
   | 'SERVER_UNREACHABLE'
   | 'SERVICE_DISABLED'
-  | 'API_KEY_INVALID';
+  | 'API_KEY_INVALID'
+  | 'IP_NOT_ALLOWED';
+
+export interface LicenseDemoFeature {
+  active: boolean;
+  days: number | null;
+  remainingDays: number | null;
+}
+
+export interface LicenseSecurityFeature {
+  enabled: boolean;
+  ipRestriction: boolean;
+  allowedIps: string[];
+  onlineVerification: boolean;
+  verificationPeriodDays: number | null;
+  macCheck: boolean;
+  maxDevices: number | null;
+}
+
+export interface LicenseFeatures {
+  maxUsers: number | null;
+  minUsers: number | null;
+  demo: LicenseDemoFeature;
+  security: LicenseSecurityFeature;
+}
+
+export interface LicenseUsage {
+  activeStaffCount: number;
+}
+
+export function emptyLicenseFeatures(): LicenseFeatures {
+  return {
+    maxUsers: null,
+    minUsers: null,
+    demo: { active: false, days: null, remainingDays: null },
+    security: {
+      enabled: false,
+      ipRestriction: false,
+      allowedIps: [],
+      onlineVerification: false,
+      verificationPeriodDays: null,
+      macCheck: false,
+      maxDevices: null,
+    },
+  };
+}
 
 export interface PublicLicenseStatus {
   enabled: boolean;
@@ -30,11 +75,13 @@ export interface PublicLicenseStatus {
   unlimited: boolean;
   checkedAt: string | null;
   graceMode: boolean;
+  features: LicenseFeatures;
 }
 
 export interface AdminLicenseInfo extends PublicLicenseStatus {
   expectedKey: string;
   keySource: 'database' | 'environment' | 'none';
+  usage: LicenseUsage;
 }
 
 const licenseKeyField = z

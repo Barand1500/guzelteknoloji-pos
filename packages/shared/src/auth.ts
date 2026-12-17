@@ -88,6 +88,7 @@ export const API_ERROR_CODES = [
   'FORBIDDEN',
   'LICENSE_INVALID',
   'LICENSE_ALREADY_ACTIVE',
+  'LICENSE_USER_LIMIT_REACHED',
 ] as const;
 export type ApiErrorCode = (typeof API_ERROR_CODES)[number];
 

@@ -1,4 +1,4 @@
-import type { LicenseStatusReason, PublicLicenseStatus } from '@gt/shared';
+import type { LicenseDemoFeature, LicenseStatusReason, PublicLicenseStatus } from '@gt/shared';
 import {
   Ban,
   CalendarClock,
@@ -9,6 +9,7 @@ import {
   RefreshCw,
   ShieldAlert,
   WifiOff,
+  X,
   type LucideIcon,
 } from 'lucide-react';
 import { Fragment, useEffect, useState, type FormEvent, type ReactNode } from 'react';
@@ -16,7 +17,7 @@ import { Alert } from '../../components/ui/Alert';
 import { Button } from '../../components/ui/Button';
 import { TextField } from '../../components/ui/TextField';
 import { dataError } from '../../lib/catalog-data';
-import { subscribeLicenseInvalid } from '../../lib/http';
+import { subscribeLicenseDemo, subscribeLicenseInvalid } from '../../lib/http';
 import { licenseService } from './license.service';
 
 interface ReasonVisual {
@@ -72,6 +73,14 @@ const REASON_VISUALS: Record<LicenseStatusReason, ReasonVisual> = {
   API_KEY_INVALID: {
     title: 'Lisans Sunucusu Yetki Hatası',
     badge: 'Yetki Hatası',
+    icon: ShieldAlert,
+    iconClass: 'bg-danger-soft text-danger',
+    badgeClass: 'border-danger/30 bg-danger-soft text-danger',
+    keyMode: 'none',
+  },
+  IP_NOT_ALLOWED: {
+    title: 'IP Erişim Kısıtlaması',
+    badge: 'IP Kısıtlı',
     icon: ShieldAlert,
     iconClass: 'bg-danger-soft text-danger',
     badgeClass: 'border-danger/30 bg-danger-soft text-danger',
@@ -172,9 +181,11 @@ export function LicenseGate({ children }: { children: ReactNode }) {
   const [busy, setBusy] = useState(false);
   const [checking, setChecking] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [demoInfo, setDemoInfo] = useState<LicenseDemoFeature | null>(null);
+  const [demoDismissed, setDemoDismissed] = useState(false);
 
   useEffect(() => {
-    return subscribeLicenseInvalid((event) => {
+    const unsubInvalid = subscribeLicenseInvalid((event) => {
       setLocked(true);
       setStatus(event.details ?? null);
       setLockMessage(
@@ -183,9 +194,45 @@ export function LicenseGate({ children }: { children: ReactNode }) {
       setShowKeyForm(false);
       setError(null);
     });
+    const unsubDemo = subscribeLicenseDemo((demo) => {
+      setDemoInfo(demo.active ? demo : null);
+      if (!demo.active) setDemoDismissed(false);
+    });
+    return () => {
+      unsubInvalid();
+      unsubDemo();
+    };
   }, []);
 
   if (!locked) {
+    if (demoInfo?.active && !demoDismissed) {
+      const demoLabel =
+        demoInfo.remainingDays !== null
+          ? `Demo Lisans — ${demoInfo.remainingDays} gün kaldı`
+          : 'Demo Lisans';
+      return (
+        <Fragment key={unlockNonce}>
+          <div
+            role="status"
+            className="flex items-center justify-between gap-3 border-b border-warning/30 bg-warning-soft px-4 py-2 text-xs font-semibold text-warning sm:text-sm"
+          >
+            <span className="flex items-center gap-2">
+              <Clock className="size-4 shrink-0" aria-hidden="true" />
+              <span>{demoLabel}</span>
+            </span>
+            <button
+              type="button"
+              aria-label="Demo bildirimini kapat"
+              onClick={() => setDemoDismissed(true)}
+              className="inline-flex size-7 shrink-0 items-center justify-center rounded-full hover:bg-surface-muted"
+            >
+              <X className="size-4" aria-hidden="true" />
+            </button>
+          </div>
+          {children}
+        </Fragment>
+      );
+    }
     return <Fragment key={unlockNonce}>{children}</Fragment>;
   }
 

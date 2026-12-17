@@ -3,30 +3,38 @@ import type {
   LicenseActivateInput,
   PublicLicenseStatus,
 } from '@gt/shared';
-import { apiRequest } from '../../lib/http';
+import { apiRequest, publishLicenseStatus } from '../../lib/http';
 
 export const licenseService = {
-  getPublicLicense(refresh = false): Promise<PublicLicenseStatus> {
-    return apiRequest<PublicLicenseStatus>(
+  async getPublicLicense(refresh = false): Promise<PublicLicenseStatus> {
+    const res = await apiRequest<PublicLicenseStatus>(
       refresh ? '/api/public/license?refresh=1' : '/api/public/license',
     );
+    publishLicenseStatus(res);
+    return res;
   },
 
-  activateLicense(input: LicenseActivateInput): Promise<PublicLicenseStatus> {
-    return apiRequest<PublicLicenseStatus>('/api/public/license/activate', {
+  async activateLicense(input: LicenseActivateInput): Promise<PublicLicenseStatus> {
+    const res = await apiRequest<PublicLicenseStatus>('/api/public/license/activate', {
       method: 'POST',
       body: input,
     });
+    publishLicenseStatus(res);
+    return res;
   },
 
-  getAdminLicenseInfo(): Promise<AdminLicenseInfo> {
-    return apiRequest<AdminLicenseInfo>('/api/license/info');
+  async getAdminLicenseInfo(): Promise<AdminLicenseInfo> {
+    const res = await apiRequest<AdminLicenseInfo>('/api/license/info');
+    publishLicenseStatus(res);
+    return res;
   },
 
-  updateAdminLicenseKey(expectedKey: string): Promise<AdminLicenseInfo> {
-    return apiRequest<AdminLicenseInfo>('/api/license/info', {
+  async updateAdminLicenseKey(expectedKey: string): Promise<AdminLicenseInfo> {
+    const res = await apiRequest<AdminLicenseInfo>('/api/license/info', {
       method: 'PUT',
       body: { expectedKey },
     });
+    publishLicenseStatus(res);
+    return res;
   },
 };

@@ -31,6 +31,7 @@ import { verifyRobot, whatsappRequest } from './workspace.integrations';
 import { sendNetgsmSms } from './netgsm';
 import { createWorkspaceDocumentsRouter } from './workspace.documents';
 import { createMessageHistoryRouter } from '../orders/message-history';
+import type { LicenseService } from '../license/license.service';
 
 const id = z.coerce.number().int().positive().max(2147483647);
 const name = z.string().trim().min(1, 'Ad girin.').max(120);
@@ -62,12 +63,33 @@ function note(res: Response, field: string, before: unknown, after: unknown) {
     });
 }
 
-export function createWorkspaceRouter(db: PrismaClient, env: Env, hasher: PasswordHasher) {
+export function createWorkspaceRouter(
+  db: PrismaClient,
+  env: Env,
+  hasher: PasswordHasher,
+  licenseService?: LicenseService,
+) {
   const router = Router();
   router.use(createRateLimiter({ enabled: env.rateLimitEnabled, windowMs: 60000, limit: 180 }));
   router.use('/belgeler', createWorkspaceDocumentsRouter(env.UPLOADS_DIR));
   router.use('/sablon-gonderimleri', createMessageHistoryRouter(db));
   const settings = new WorkspaceSettings(db, env.COOKIE_SECRET);
+  const assertUserLimit = async (tx: Prisma.TransactionClient, businessId: number) => {
+    if (!licenseService?.isEnabled()) return;
+    const status = await licenseService.getStatus();
+    const maxUsers = status.features.maxUsers;
+    if (maxUsers === null) return;
+    const activeCount = await tx.isletmeUyesi.count({
+      where: { businessId, durum: true },
+    });
+    if (activeCount >= maxUsers) {
+      throw new HttpError(
+        403,
+        'LICENSE_USER_LIMIT_REACHED',
+        `Lisans paketinizin maksimum kullanıcı sınırına (${maxUsers}) ulaştınız.`,
+      );
+    }
+  };
   const write = <T>(ctx: AccessContext, fn: (tx: Prisma.TransactionClient) => Promise<T>) =>
     db.$transaction(async (tx) => {
       // Yetki ve üye yazmaları aynı işletmede sıralanır; işlem içindeki yetki değişiklikleri çakışmaz.
@@ -295,6 +317,7 @@ export function createWorkspaceRouter(db: PrismaClient, env: Env, hasher: Passwo
       const existing = await tx.kullanici.findUnique({ where: { eposta: input.email } });
       if (existing && (await tx.isletmeUyesi.findUnique({ where: { userId: existing.kimlik } })))
         throw new HttpError(409, 'CONFLICT', 'Bu kullanıcı başka bir işletmeye bağlı.');
+      if (input.active) await assertUserLimit(tx, ctx.business.id);
       const row = await tx.isletmeUyesi.create({
         data: {
           businessId: ctx.business.id,
@@ -338,6 +361,7 @@ export function createWorkspaceRouter(db: PrismaClient, env: Env, hasher: Passwo
       )
         throw forbidden();
       if (member.durum && !input.active) requirePermission(ctx, 'users', 'delete');
+      if (!member.durum && input.active) await assertUserLimit(tx, ctx.business.id);
       await tx.isletmeUyesi.update({
         where: { id: member.id },
         data: { name: input.name, roleId: input.roleId, durum: input.active },

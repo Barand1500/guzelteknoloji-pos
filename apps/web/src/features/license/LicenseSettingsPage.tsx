@@ -1,4 +1,4 @@
-import type { AdminLicenseInfo } from '@gt/shared';
+import type { AdminLicenseInfo, LicenseSecurityFeature } from '@gt/shared';
 import { CheckCircle2, KeyRound, XCircle } from 'lucide-react';
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { useLocation } from 'react-router';
@@ -75,7 +75,29 @@ function statusBadge(info: AdminLicenseInfo): { label: string; className: string
   if (info.reason === 'EXPIRED') {
     return { label: 'Süresi Doldu', className: 'bg-danger-soft text-danger' };
   }
+  if (info.reason === 'IP_NOT_ALLOWED') {
+    return { label: 'IP Kısıtlı', className: 'bg-danger-soft text-danger' };
+  }
   return { label: 'Geçersiz', className: 'bg-danger-soft text-danger' };
+}
+
+function securitySummary(sec: LicenseSecurityFeature): string {
+  const parts: string[] = [];
+  if (sec.ipRestriction) {
+    parts.push(
+      sec.allowedIps.length > 0 ? `IP Kısıtlama (${sec.allowedIps.length} IP)` : 'IP Kısıtlama',
+    );
+  }
+  if (sec.onlineVerification) {
+    parts.push(
+      sec.verificationPeriodDays !== null
+        ? `Çevrimiçi Doğrulama (${sec.verificationPeriodDays} gün)`
+        : 'Çevrimiçi Doğrulama',
+    );
+  }
+  if (sec.macCheck) parts.push('MAC Kontrolü');
+  if (sec.maxDevices !== null) parts.push(`Maks. ${sec.maxDevices} Cihaz`);
+  return parts.length > 0 ? parts.join(' · ') : 'Aktif';
 }
 
 export function LicenseSettingsPage() {
@@ -201,6 +223,27 @@ export function LicenseSettingsPage() {
                 ['Başlangıç', formatYmd(info.startsAt)],
                 ['Kalan Süre / Bitiş', formatRemaining(info)],
                 ['Son Kontrol', formatDateTime(info.checkedAt)],
+                ...(info.features?.maxUsers !== null && info.features?.maxUsers !== undefined
+                  ? [
+                      [
+                        'Kullanıcı Limiti',
+                        `${info.usage?.activeStaffCount ?? 0} / ${info.features.maxUsers}`,
+                      ] as const,
+                    ]
+                  : []),
+                ...(info.features?.demo?.active
+                  ? [
+                      [
+                        'Lisans Türü',
+                        info.features.demo.remainingDays !== null
+                          ? `Demo · ${info.features.demo.remainingDays} gün kaldı`
+                          : 'Demo',
+                      ] as const,
+                    ]
+                  : []),
+                ...(info.features?.security?.enabled
+                  ? [['Güvenlik Politikası', securitySummary(info.features.security)] as const]
+                  : []),
               ].map(([label, value]) => (
                 <div
                   key={label}

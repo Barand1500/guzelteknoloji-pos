@@ -1,4 +1,10 @@
-import type { ApiErrorBody, ApiErrorCode, ChallengeConfig, PublicLicenseStatus } from '@gt/shared';
+import type {
+  ApiErrorBody,
+  ApiErrorCode,
+  ChallengeConfig,
+  LicenseDemoFeature,
+  PublicLicenseStatus,
+} from '@gt/shared';
 
 /** Ayrı domain dağıtımında API adresi; tek origin'de boş bırakılır. */
 export const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL ?? '').replace(/\/$/, '');
@@ -13,6 +19,9 @@ export interface LicenseInvalidEvent {
 type LicenseInvalidListener = (event: LicenseInvalidEvent) => void;
 const licenseListeners = new Set<LicenseInvalidListener>();
 
+type LicenseDemoListener = (demo: LicenseDemoFeature) => void;
+const demoListeners = new Set<LicenseDemoListener>();
+
 /** API'den 403 LICENSE_INVALID yanıtı döndüğünde kilit ekranının anında tetiklenmesi için abonelik. */
 export function subscribeLicenseInvalid(listener: LicenseInvalidListener): () => void {
   licenseListeners.add(listener);
@@ -21,11 +30,38 @@ export function subscribeLicenseInvalid(listener: LicenseInvalidListener): () =>
   };
 }
 
+/** API yanıtlarındaki demo lisans bilgisini dinlemek için abonelik. */
+export function subscribeLicenseDemo(listener: LicenseDemoListener): () => void {
+  demoListeners.add(listener);
+  return () => {
+    demoListeners.delete(listener);
+  };
+}
+
 function notifyLicenseInvalid(message: string, details?: PublicLicenseStatus) {
   const event: LicenseInvalidEvent = details ? { message, details } : { message };
   for (const listener of licenseListeners) {
     listener(event);
   }
+}
+
+function notifyLicenseDemo(demo: LicenseDemoFeature) {
+  for (const listener of demoListeners) {
+    listener(demo);
+  }
+}
+
+export function publishLicenseStatus(status: PublicLicenseStatus) {
+  if (status.valid && status.features?.demo) {
+    notifyLicenseDemo(status.features.demo);
+  } else if (!status.valid || !status.enabled) {
+    notifyLicenseDemo({ active: false, days: null, remainingDays: null });
+  }
+}
+
+function parseOptionalIntHeader(value: string | null): number | null {
+  if (!value || !/^\d+$/.test(value.trim())) return null;
+  return Number(value.trim());
 }
 
 export class ApiError extends Error {
@@ -92,6 +128,17 @@ export async function apiRequest<T>(
     });
   } catch {
     throw new NetworkError();
+  }
+
+  const demoHeader = response.headers?.get?.('X-License-Demo');
+  if (demoHeader === '1') {
+    notifyLicenseDemo({
+      active: true,
+      days: parseOptionalIntHeader(response.headers.get('X-License-Demo-Days')),
+      remainingDays: parseOptionalIntHeader(response.headers.get('X-License-Demo-Remaining')),
+    });
+  } else if (demoHeader === '0') {
+    notifyLicenseDemo({ active: false, days: null, remainingDays: null });
   }
 
   if (response.status === 204) return undefined as T;

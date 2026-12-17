@@ -2,6 +2,7 @@ import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
 import {
+  emptyLicenseFeatures,
   WORKSPACE_RESOURCES,
   type AdminLicenseInfo,
   type PublicLicenseStatus,
@@ -41,8 +42,10 @@ const baseLicenseInfo: AdminLicenseInfo = {
   unlimited: true,
   checkedAt: '2026-12-15T10:30:00.000Z',
   graceMode: false,
+  features: emptyLicenseFeatures(),
   expectedKey: 'GT-KEY-2026',
   keySource: 'database',
+  usage: { activeStaffCount: 2 },
 };
 
 function blockedResponse(details: Partial<PublicLicenseStatus> & Pick<PublicLicenseStatus, 'reason' | 'message'>) {
@@ -58,6 +61,7 @@ function blockedResponse(details: Partial<PublicLicenseStatus> & Pick<PublicLice
     unlimited: false,
     checkedAt: '2026-12-17T10:00:00.000Z',
     graceMode: false,
+    features: emptyLicenseFeatures(),
     ...details,
   };
   return jsonResponse(403, {
@@ -306,5 +310,93 @@ describe('LicenseGate ve Ayarlar > Lisans ekranı', () => {
 
     expect(await screen.findByText('Kapalı')).toBeVisible();
     expect(screen.getByText(/\d+ gün \(/)).toBeVisible();
+    expect(screen.queryByText('Kullanıcı Limiti')).not.toBeInTheDocument();
+    expect(screen.queryByText('Lisans Türü')).not.toBeInTheDocument();
+    expect(screen.queryByText('Güvenlik Politikası')).not.toBeInTheDocument();
+  });
+
+  it('IP_NOT_ALLOWED ekranını anahtar kutusu olmadan gösterir', async () => {
+    mockFetch({
+      ...anonymousRoutes,
+      'GET /api/auth/me': () =>
+        blockedResponse({
+          reason: 'IP_NOT_ALLOWED',
+          message: 'Bu IP adresinden erişime izin verilmiyor.',
+        }),
+    });
+
+    renderApp('/login');
+
+    expect(await screen.findByRole('heading', { name: 'IP Erişim Kısıtlaması' })).toBeVisible();
+    expect(screen.getByText('IP Kısıtlı')).toBeVisible();
+    expect(screen.queryByLabelText(/Lisans Anahtarı/)).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Durumu Kontrol Et' })).toBeVisible();
+  });
+
+  it('Demo lisans aktifken kapatılabilir demo bandı gösterir, normal lisansta göstermez', async () => {
+    const user = userEvent.setup();
+    mockFetch({
+      ...anonymousRoutes,
+      'GET /api/auth/me': () =>
+        new Response(JSON.stringify({ error: { code: 'UNAUTHENTICATED', message: 'Yok' } }), {
+          status: 401,
+          headers: {
+            'Content-Type': 'application/json',
+            'X-License-Demo': '1',
+            'X-License-Demo-Days': '14',
+            'X-License-Demo-Remaining': '9',
+          },
+        }),
+    });
+
+    renderApp('/login');
+
+    expect(await screen.findByText('Demo Lisans — 9 gün kaldı')).toBeVisible();
+
+    await user.click(screen.getByRole('button', { name: 'Demo bildirimini kapat' }));
+    expect(screen.queryByText(/Demo Lisans/)).not.toBeInTheDocument();
+  });
+
+  it('Ayarlar > Lisans sekmesi tanımlı şablon özelliklerini (Kullanıcı Limiti, Demo, Güvenlik) gösterir', async () => {
+    mockFetch({
+      ...anonymousRoutes,
+      'GET /api/auth/me': () =>
+        jsonResponse(200, {
+          user: { id: '1', displayName: 'Yunus', email: 'admin@example.com', avatarUrl: null },
+        }),
+      'GET /api/hesap': () => jsonResponse(200, ownerContext),
+      'GET /api/license/info': () =>
+        jsonResponse(200, {
+          ...baseLicenseInfo,
+          unlimited: false,
+          expiresAt: '2026-12-25',
+          usage: { activeStaffCount: 3 },
+          features: {
+            maxUsers: 5,
+            minUsers: 1,
+            demo: { active: true, days: 14, remainingDays: 8 },
+            security: {
+              enabled: true,
+              ipRestriction: true,
+              allowedIps: ['203.0.113.10'],
+              onlineVerification: true,
+              verificationPeriodDays: 3,
+              macCheck: false,
+              maxDevices: 2,
+            },
+          },
+        }),
+    });
+
+    renderApp('/uygulama/ayarlar/lisans');
+
+    expect(await screen.findByText('Kullanıcı Limiti')).toBeVisible();
+    expect(screen.getByText('3 / 5')).toBeVisible();
+    expect(screen.getByText('Lisans Türü')).toBeVisible();
+    expect(screen.getByText('Demo · 8 gün kaldı')).toBeVisible();
+    expect(screen.getByText('Güvenlik Politikası')).toBeVisible();
+    expect(
+      screen.getByText(/IP Kısıtlama \(1 IP\) · Çevrimiçi Doğrulama \(3 gün\) · Maks\. 2 Cihaz/),
+    ).toBeVisible();
   });
 });

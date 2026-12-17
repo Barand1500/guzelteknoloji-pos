@@ -1,4 +1,4 @@
-import type { PublicLicenseStatus } from '@gt/shared';
+import { emptyLicenseFeatures, type LicenseFeatures, type PublicLicenseStatus } from '@gt/shared';
 import type { Prisma } from '../../generated/prisma/client';
 import type { PrismaClient } from '../../lib/prisma';
 
@@ -28,6 +28,40 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function nullableString(value: unknown): string | null {
   return typeof value === 'string' ? value : null;
+}
+
+function nullableNumber(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+function parseLicenseFeatures(raw: unknown): LicenseFeatures {
+  const defaults = emptyLicenseFeatures();
+  if (!isRecord(raw)) return defaults;
+  const demo = isRecord(raw.demo) ? raw.demo : null;
+  const security = isRecord(raw.security) ? raw.security : null;
+  const allowedIps = Array.isArray(security?.allowedIps)
+    ? security.allowedIps.filter((item): item is string => typeof item === 'string' && item.length > 0)
+    : [];
+
+  return {
+    maxUsers: nullableNumber(raw.maxUsers),
+    minUsers: nullableNumber(raw.minUsers),
+    demo: {
+      active: typeof demo?.active === 'boolean' ? demo.active : false,
+      days: nullableNumber(demo?.days),
+      remainingDays: nullableNumber(demo?.remainingDays),
+    },
+    security: {
+      enabled: typeof security?.enabled === 'boolean' ? security.enabled : false,
+      ipRestriction: typeof security?.ipRestriction === 'boolean' ? security.ipRestriction : false,
+      allowedIps,
+      onlineVerification:
+        typeof security?.onlineVerification === 'boolean' ? security.onlineVerification : false,
+      verificationPeriodDays: nullableNumber(security?.verificationPeriodDays),
+      macCheck: typeof security?.macCheck === 'boolean' ? security.macCheck : false,
+      maxDevices: nullableNumber(security?.maxDevices),
+    },
+  };
 }
 
 function readGraceFromJson(
@@ -65,6 +99,7 @@ function readGraceFromJson(
       unlimited: rawStatus.unlimited,
       checkedAt: nullableString(rawStatus.checkedAt),
       graceMode: typeof rawStatus.graceMode === 'boolean' ? rawStatus.graceMode : false,
+      features: parseLicenseFeatures(rawStatus.features),
     },
   };
 }

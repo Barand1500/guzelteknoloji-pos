@@ -15,8 +15,20 @@ export function createLicenseGuard(service: LicenseService): RequestHandler {
   return async (req, res, next) => {
     if (!service.isEnabled() || isExemptPath(req.path)) return next();
 
-    const status = await service.getStatus();
-    if (status.valid) return next();
+    const status = await service.getStatus({ clientIp: req.ip });
+    if (status.valid) {
+      const demo = status.features.demo;
+      if (demo.active) {
+        res.setHeader('X-License-Demo', '1');
+        if (demo.days !== null) res.setHeader('X-License-Demo-Days', String(demo.days));
+        if (demo.remainingDays !== null) {
+          res.setHeader('X-License-Demo-Remaining', String(demo.remainingDays));
+        }
+      } else {
+        res.setHeader('X-License-Demo', '0');
+      }
+      return next();
+    }
 
     res.status(403).set('Cache-Control', 'no-store').json({
       code: 'LICENSE_INVALID',

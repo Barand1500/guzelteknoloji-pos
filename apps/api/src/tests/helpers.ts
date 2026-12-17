@@ -46,6 +46,7 @@ export function buildTestApp(
     licenseStore?: LicenseKeyStore;
     licenseFetch?: typeof fetch;
     licenseAdminCheck?: (user: UserRecord) => boolean | Promise<boolean>;
+    licenseActiveStaffCount?: () => number | Promise<number>;
     challenge?: WorkspaceChallenge;
   } = {},
 ) {
@@ -65,6 +66,9 @@ export function buildTestApp(
     ...(options.licenseStore ? { licenseStore: options.licenseStore } : {}),
     ...(options.licenseFetch ? { licenseFetch: options.licenseFetch } : {}),
     ...(options.licenseAdminCheck ? { licenseAdminCheck: options.licenseAdminCheck } : {}),
+    ...(options.licenseActiveStaffCount
+      ? { licenseActiveStaffCount: options.licenseActiveStaffCount }
+      : {}),
     ...(options.challenge ? { challenge: options.challenge } : {}),
   });
   return { app, repo, env, mailer, codes };
