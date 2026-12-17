@@ -70,9 +70,10 @@ export function createPublicLicenseRouter(service: LicenseService, env: Env): Ro
     limit: 10,
   });
 
-  router.get('/', statusLimiter, async (_req, res) => {
+  router.get('/', statusLimiter, async (req, res) => {
+    const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
     res.set('Cache-Control', 'no-store');
-    res.json(await service.getStatus());
+    res.json(await service.getStatus({ forceRefresh }));
   });
 
   router.post('/activate', activateLimiter, async (req, res) => {

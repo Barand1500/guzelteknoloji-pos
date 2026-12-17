@@ -60,6 +60,21 @@ function statusBadge(info: AdminLicenseInfo): { label: string; className: string
   if (info.valid) {
     return { label: 'Çalışıyor', className: 'bg-success-soft text-success' };
   }
+  if (info.reason === 'PAUSED') {
+    return { label: 'Durduruldu', className: 'bg-warning-soft text-warning' };
+  }
+  if (info.reason === 'SUSPENDED') {
+    return { label: 'Askıya Alındı', className: 'bg-brand-50 text-brand-ink' };
+  }
+  if (info.reason === 'NOT_STARTED') {
+    return { label: 'Henüz Başlamadı', className: 'bg-info-soft text-info' };
+  }
+  if (info.reason === 'CANCELLED') {
+    return { label: 'İptal Edildi', className: 'bg-danger-soft text-danger' };
+  }
+  if (info.reason === 'EXPIRED') {
+    return { label: 'Süresi Doldu', className: 'bg-danger-soft text-danger' };
+  }
   return { label: 'Geçersiz', className: 'bg-danger-soft text-danger' };
 }
 

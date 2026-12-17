@@ -90,6 +90,20 @@ function toYmd(raw: unknown): string | null {
   return todayYmd(parsed);
 }
 
+function normalizeStatusText(raw: unknown): string | undefined {
+  const text = asNonEmptyString(raw);
+  if (!text) return undefined;
+  return text
+    .toLocaleLowerCase('tr')
+    .replaceAll('ı', 'i')
+    .replaceAll('ş', 's')
+    .replaceAll('ğ', 'g')
+    .replaceAll('ü', 'u')
+    .replaceAll('ö', 'o')
+    .replaceAll('ç', 'c')
+    .replace(/[\s_]+/g, '-');
+}
+
 function extractMetadata(
   rec: RemoteRecord,
   musteri?: RemoteRecord['musteri'],
@@ -285,8 +299,8 @@ export class LicenseService {
       const status = this.emptyStatus({
         enabled: true,
         valid: false,
-        reason: 'CONFIG_MISSING',
-        message: 'Lisans doğrulama yapılandırması eksik.',
+        reason: 'SERVICE_DISABLED',
+        message: 'Lisans servisi yapılandırması eksik.',
       });
       this.cache = { status, expiresAtMs: nowMs + this.config.cacheTtlMs };
       return status;
@@ -300,7 +314,7 @@ export class LicenseService {
       const status = this.emptyStatus({
         enabled: true,
         valid: false,
-        reason: 'LICENSE_KEY_MISSING',
+        reason: 'NOT_CONFIGURED',
         message: 'Lisans anahtarı tanımlı değil. Devam etmek için lisansınızı aktif edin.',
       });
       this.cache = { status, expiresAtMs: nowMs + this.config.cacheTtlMs };
@@ -356,7 +370,7 @@ export class LicenseService {
       const unreachable = this.emptyStatus({
         enabled: true,
         valid: false,
-        reason: 'LICENSE_SERVER_UNREACHABLE',
+        reason: 'SERVER_UNREACHABLE',
         message: 'Lisans sunucusuna ulaşılamadı. Lütfen bağlantıyı kontrol edip tekrar deneyin.',
       });
       this.cache = { status: unreachable, expiresAtMs: nowMs + this.config.cacheTtlMs };
@@ -435,19 +449,61 @@ export class LicenseService {
   private evaluateRecord(
     rec: RemoteRecord,
     musteri?: RemoteRecord['musteri'],
+    options?: { requireExplicitActive?: boolean },
   ): PublicLicenseStatus {
     const nowMs = this.now();
     const today = todayYmd(nowMs);
     const meta = extractMetadata(rec, musteri);
-    const durum = asNonEmptyString(rec.durum)?.toLowerCase();
+    const durum = normalizeStatusText(rec.durum);
 
-    if (durum !== undefined && durum !== 'aktif') {
+    if (durum === 'durduruldu') {
       return this.emptyStatus({
         ...meta,
         enabled: true,
         valid: false,
-        reason: 'LICENSE_INACTIVE',
-        message: 'Lisans aktif değil.',
+        reason: 'PAUSED',
+        message: 'Lisansınız geçici olarak durdurulmuştur.',
+      });
+    }
+
+    if (durum === 'askida') {
+      return this.emptyStatus({
+        ...meta,
+        enabled: true,
+        valid: false,
+        reason: 'SUSPENDED',
+        message: 'Lisansınız geçici olarak askıya alınmıştır.',
+      });
+    }
+
+    if (durum === 'iptal' || durum === 'silindi') {
+      return this.emptyStatus({
+        ...meta,
+        enabled: true,
+        valid: false,
+        reason: 'CANCELLED',
+        message: 'Lisansınız iptal edilmiştir.',
+      });
+    }
+
+    if (durum === 'suresi-dolmus') {
+      return this.emptyStatus({
+        ...meta,
+        expiresAt: toYmd(rec.bitis_tarihi),
+        enabled: true,
+        valid: false,
+        reason: 'EXPIRED',
+        message: 'Lisans süreniz dolmuştur. Devam etmek için lisansınızı yenileyin.',
+      });
+    }
+
+    if (options?.requireExplicitActive ? durum !== 'aktif' : durum !== undefined && durum !== 'aktif') {
+      return this.emptyStatus({
+        ...meta,
+        enabled: true,
+        valid: false,
+        reason: 'NO_ACTIVE_LICENSE',
+        message: 'Bu alan adı için aktif bir lisans kaydı bulunamadı.',
       });
     }
 
@@ -456,7 +512,7 @@ export class LicenseService {
         ...meta,
         enabled: true,
         valid: false,
-        reason: 'LICENSE_NOT_STARTED',
+        reason: 'NOT_STARTED',
         message: 'Lisans başlangıç tarihi henüz gelmedi.',
       });
     }
@@ -469,8 +525,8 @@ export class LicenseService {
           expiresAt: rawEnd,
           enabled: true,
           valid: false,
-          reason: 'LICENSE_EXPIRED',
-          message: 'Lisans süresi dolmuş.',
+          reason: 'EXPIRED',
+          message: 'Lisans süreniz dolmuştur. Devam etmek için lisansınızı yenileyin.',
         });
       }
     }
@@ -533,8 +589,8 @@ export class LicenseService {
       return this.emptyStatus({
         enabled: true,
         valid: false,
-        reason: 'LICENSE_NOT_FOUND',
-        message: 'Bu alan adı için geçerli bir lisans kaydı bulunamadı.',
+        reason: 'NO_ACTIVE_LICENSE',
+        message: 'Bu alan adı için aktif bir lisans kaydı bulunamadı.',
       });
     }
 
@@ -543,29 +599,20 @@ export class LicenseService {
     );
 
     if (keyMatches.length === 0) {
+      const fallbackRec =
+        scopeMatches.find((rec) => normalizeStatusText(rec.durum) === 'aktif') ?? scopeMatches[0]!;
       return this.emptyStatus({
+        ...extractMetadata(fallbackRec),
         enabled: true,
         valid: false,
-        reason: 'LICENSE_KEY_MISMATCH',
+        reason: 'KEY_MISMATCH',
         message: 'Lisans anahtarı bu alan adı için kayıtlı lisansla eşleşmiyor.',
       });
     }
 
     let firstFailure: PublicLicenseStatus | null = null;
     for (const rec of keyMatches) {
-      // Mod A'da durum alanının açıkça 'aktif' olması zorunludur.
-      const durum = asNonEmptyString(rec.durum)?.toLowerCase();
-      if (durum !== 'aktif') {
-        firstFailure ??= this.emptyStatus({
-          ...extractMetadata(rec),
-          enabled: true,
-          valid: false,
-          reason: 'LICENSE_INACTIVE',
-          message: 'Lisans aktif değil.',
-        });
-        continue;
-      }
-      const evaluated = this.evaluateRecord(rec);
+      const evaluated = this.evaluateRecord(rec, undefined, { requireExplicitActive: true });
       if (evaluated.valid) return evaluated;
       firstFailure ??= evaluated;
     }
@@ -575,8 +622,8 @@ export class LicenseService {
       this.emptyStatus({
         enabled: true,
         valid: false,
-        reason: 'LICENSE_NOT_FOUND',
-        message: 'Geçerli lisans bulunamadı.',
+        reason: 'NO_ACTIVE_LICENSE',
+        message: 'Bu alan adı için aktif bir lisans kaydı bulunamadı.',
       })
     );
   }
@@ -602,6 +649,15 @@ export class LicenseService {
       throw new LicenseServerError('Lisans kontrol isteği başarısız.');
     }
 
+    if (response.status === 401 || response.status === 403) {
+      return this.emptyStatus({
+        enabled: true,
+        valid: false,
+        reason: 'API_KEY_INVALID',
+        message: 'Lisans sunucusu API anahtarı geçersiz.',
+      });
+    }
+
     if (response.status >= 500) {
       throw new LicenseServerError(`Lisans sunucusu hatası: HTTP ${response.status}`);
     }
@@ -618,27 +674,44 @@ export class LicenseService {
       throw new LicenseServerError('Lisans kontrol yanıtı okunamadı.');
     }
 
-    if (body.basarili !== true || body.erisim_var !== true || !body.veri?.lisans) {
+    const lisans = body.veri?.lisans;
+    const musteri = body.veri?.musteri;
+    if (!lisans) {
       return this.emptyStatus({
         enabled: true,
         valid: false,
-        reason: 'LICENSE_NOT_FOUND',
+        reason: 'NO_ACTIVE_LICENSE',
         message:
-          asNonEmptyString(body.mesaj) ?? 'Bu alan adı için geçerli bir lisans bulunamadı.',
+          asNonEmptyString(body.mesaj) ?? 'Bu alan adı için aktif bir lisans kaydı bulunamadı.',
       });
     }
 
-    const lisans = body.veri.lisans;
+    const meta = extractMetadata(lisans, musteri);
     const remoteKey = asNonEmptyString(lisans.lisans_anahtari) ?? '';
     if (!keysEqual(remoteKey, expectedKey)) {
       return this.emptyStatus({
+        ...meta,
         enabled: true,
         valid: false,
-        reason: 'LICENSE_KEY_MISMATCH',
+        reason: 'KEY_MISMATCH',
         message: 'Lisans anahtarı bu alan adı için kayıtlı lisansla eşleşmiyor.',
       });
     }
 
-    return this.evaluateRecord(lisans, body.veri.musteri);
+    const evaluated = this.evaluateRecord(lisans, musteri);
+    if (!evaluated.valid) return evaluated;
+
+    if (body.basarili !== true || body.erisim_var !== true) {
+      return this.emptyStatus({
+        ...meta,
+        enabled: true,
+        valid: false,
+        reason: 'NO_ACTIVE_LICENSE',
+        message:
+          asNonEmptyString(body.mesaj) ?? 'Bu alan adı için aktif bir lisans kaydı bulunamadı.',
+      });
+    }
+
+    return evaluated;
   }
 }

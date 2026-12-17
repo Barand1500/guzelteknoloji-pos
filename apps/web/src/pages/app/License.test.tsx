@@ -1,7 +1,12 @@
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
-import { WORKSPACE_RESOURCES, type AdminLicenseInfo, type WorkspaceContext } from '@gt/shared';
+import {
+  WORKSPACE_RESOURCES,
+  type AdminLicenseInfo,
+  type PublicLicenseStatus,
+  type WorkspaceContext,
+} from '@gt/shared';
 import { anonymousRoutes, jsonResponse, mockFetch, renderApp } from '../../test/utils';
 
 const ownerContext: WorkspaceContext = {
@@ -40,8 +45,30 @@ const baseLicenseInfo: AdminLicenseInfo = {
   keySource: 'database',
 };
 
+function blockedResponse(details: Partial<PublicLicenseStatus> & Pick<PublicLicenseStatus, 'reason' | 'message'>) {
+  const full: PublicLicenseStatus = {
+    enabled: true,
+    valid: false,
+    companyName: 'Güzel Teknoloji A.Ş.',
+    packageName: 'Kurumsal',
+    productName: 'Güzel POS',
+    domain: 'pos.guzelteknoloji.com',
+    startsAt: '2026-01-01',
+    expiresAt: '2027-01-01',
+    unlimited: false,
+    checkedAt: '2026-12-17T10:00:00.000Z',
+    graceMode: false,
+    ...details,
+  };
+  return jsonResponse(403, {
+    code: 'LICENSE_INVALID',
+    message: full.message,
+    details: full,
+  });
+}
+
 describe('LicenseGate ve Ayarlar > Lisans ekranı', () => {
-  it('API 403 LICENSE_INVALID döndüğünde anında kilit ekranını açar ve aktivasyon sonrası uygulamayı geri yükler', async () => {
+  it('KEY_MISMATCH / EXPIRED / CANCELLED durumlarında anahtar kutusunu doğrudan açar ve bilgi kartını gösterir', async () => {
     const user = userEvent.setup();
     let unlocked = false;
 
@@ -49,24 +76,14 @@ describe('LicenseGate ve Ayarlar > Lisans ekranı', () => {
       ...anonymousRoutes,
       'GET /api/auth/me': () => {
         if (!unlocked) {
-          return jsonResponse(403, {
-            code: 'LICENSE_INVALID',
-            message: 'Lisans anahtarı geçersiz.',
-            details: {
-              enabled: true,
-              valid: false,
-              reason: 'LICENSE_KEY_MISMATCH',
-              message: 'Lisans anahtarı geçersiz.',
-              companyName: null,
-              packageName: null,
-              productName: null,
-              domain: 'pos.guzelteknoloji.com',
-              startsAt: null,
-              expiresAt: null,
-              unlimited: false,
-              checkedAt: '2026-12-15T10:00:00.000Z',
-              graceMode: false,
-            },
+          return blockedResponse({
+            reason: 'KEY_MISMATCH',
+            message: 'Lisans anahtarı uyuşmuyor.',
+            companyName: null,
+            packageName: null,
+            productName: null,
+            startsAt: null,
+            expiresAt: null,
           });
         }
         return jsonResponse(401, {
@@ -76,24 +93,21 @@ describe('LicenseGate ve Ayarlar > Lisans ekranı', () => {
       'POST /api/public/license/activate': (init) => {
         expect(JSON.parse(String(init?.body))).toEqual({ expectedKey: 'GT-KEY-2026' });
         unlocked = true;
-        return jsonResponse(200, {
-          ...baseLicenseInfo,
-        });
+        return jsonResponse(200, { ...baseLicenseInfo });
       },
     });
 
     renderApp('/login');
 
-    expect(await screen.findByRole('heading', { name: 'Lisans Doğrulama Gerekli' })).toBeVisible();
-    expect(screen.getByText('Lisans anahtarı geçersiz.')).toBeVisible();
+    expect(await screen.findByRole('heading', { name: 'Lisans Anahtarı Uyuşmuyor' })).toBeVisible();
+    expect(screen.getByText('Lisans anahtarı uyuşmuyor.')).toBeVisible();
 
     const lockSection = screen.getByRole('region', { name: 'Lisans Aktivasyonu' });
-    // Kilit ekranında yalnızca 1 input (Lisans Anahtarı) ve tek buton bulunur.
-    expect(within(lockSection).getByLabelText('Lisans Anahtarı')).toBeInTheDocument();
+    expect(within(lockSection).getByLabelText(/Lisans Anahtarı/)).toBeInTheDocument();
     expect(within(lockSection).queryByLabelText(/e-posta|şifre|alan adı|domain/i)).not.toBeInTheDocument();
     expect(within(lockSection).getAllByRole('button')).toHaveLength(1);
 
-    await user.type(within(lockSection).getByLabelText('Lisans Anahtarı'), 'GT-KEY-2026');
+    await user.type(within(lockSection).getByLabelText(/Lisans Anahtarı/), 'GT-KEY-2026');
     await user.click(within(lockSection).getByRole('button', { name: 'Doğrula ve Aktif Et' }));
 
     await waitFor(() => {
@@ -105,6 +119,105 @@ describe('LicenseGate ve Ayarlar > Lisans ekranı', () => {
     expect(
       await screen.findByRole('heading', { name: 'Hesabınıza giriş yapın!' }),
     ).toBeInTheDocument();
+  });
+
+  it('PAUSED durumunda anahtar kutusunu gizler, bilgi kartı ve Durumu Kontrol Et gösterir; isteğe bağlı anahtar linkiyle form açılır', async () => {
+    const user = userEvent.setup();
+    let unlocked = false;
+
+    const fetchMock = mockFetch({
+      ...anonymousRoutes,
+      'GET /api/auth/me': () => {
+        if (!unlocked) {
+          return blockedResponse({
+            reason: 'PAUSED',
+            message: 'Lisansınız geçici olarak durdurulmuştur.',
+          });
+        }
+        return jsonResponse(401, {
+          error: { code: 'UNAUTHENTICATED', message: 'Oturum bulunamadı.' },
+        });
+      },
+      'GET /api/public/license': () => {
+        unlocked = true;
+        return jsonResponse(200, { ...baseLicenseInfo });
+      },
+    });
+
+    renderApp('/login');
+
+    expect(await screen.findByRole('heading', { name: 'Lisans Durduruldu' })).toBeVisible();
+    const lockSection = screen.getByRole('region', { name: 'Lisans Aktivasyonu' });
+    expect(within(lockSection).getByText('Durduruldu')).toBeVisible();
+    expect(within(lockSection).getByText('Güzel Teknoloji A.Ş.')).toBeVisible();
+    expect(within(lockSection).getByText('Güzel POS · Kurumsal')).toBeVisible();
+    expect(within(lockSection).getByText('pos.guzelteknoloji.com')).toBeVisible();
+    expect(within(lockSection).queryByLabelText(/Lisans Anahtarı/)).not.toBeInTheDocument();
+    expect(within(lockSection).getByRole('button', { name: 'Durumu Kontrol Et' })).toBeVisible();
+
+    await user.click(within(lockSection).getByRole('button', { name: 'Farklı bir lisans anahtarı gir' }));
+    expect(within(lockSection).getByLabelText(/Lisans Anahtarı/)).toBeVisible();
+    await user.click(within(lockSection).getByRole('button', { name: 'Vazgeç' }));
+    expect(within(lockSection).queryByLabelText(/Lisans Anahtarı/)).not.toBeInTheDocument();
+
+    await user.click(within(lockSection).getByRole('button', { name: 'Durumu Kontrol Et' }));
+    await waitFor(() => {
+      expect(
+        fetchMock.mock.calls.some(([url]) => String(url).includes('/api/public/license?refresh=1')),
+      ).toBe(true);
+    });
+    expect(
+      await screen.findByRole('heading', { name: 'Hesabınıza giriş yapın!' }),
+    ).toBeInTheDocument();
+  });
+
+  it('SUSPENDED, NOT_STARTED ve SERVER_UNREACHABLE durumlarını doğru UI davranışıyla gösterir', async () => {
+    const user = userEvent.setup();
+    let currentReason: PublicLicenseStatus['reason'] = 'SUSPENDED';
+
+    mockFetch({
+      ...anonymousRoutes,
+      'GET /api/auth/me': () =>
+        blockedResponse({
+          reason: currentReason,
+          message: 'Durum mesajı',
+          startsAt: '2027-02-01',
+        }),
+      'GET /api/public/license': () =>
+        jsonResponse(200, {
+          enabled: true,
+          valid: false,
+          reason: currentReason,
+          message: 'Güncel durum',
+          companyName: 'Güzel Teknoloji A.Ş.',
+          packageName: 'Kurumsal',
+          productName: 'Güzel POS',
+          domain: 'pos.guzelteknoloji.com',
+          startsAt: '2027-02-01',
+          expiresAt: '2028-02-01',
+          unlimited: false,
+          checkedAt: '2026-12-17T10:00:00.000Z',
+          graceMode: false,
+        }),
+    });
+
+    renderApp('/login');
+
+    expect(await screen.findByRole('heading', { name: 'Lisans Askıya Alındı' })).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Farklı bir lisans anahtarı gir' })).toBeVisible();
+    expect(screen.queryByLabelText(/Lisans Anahtarı/)).not.toBeInTheDocument();
+
+    currentReason = 'NOT_STARTED';
+    await user.click(screen.getByRole('button', { name: 'Durumu Kontrol Et' }));
+    expect(await screen.findByRole('heading', { name: 'Lisans Henüz Başlamadı' })).toBeVisible();
+    expect(screen.getByText(/Lisans başlangıç tarihi: 01\.02\.2027/)).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Farklı bir lisans anahtarı gir' })).not.toBeInTheDocument();
+
+    currentReason = 'SERVER_UNREACHABLE';
+    await user.click(screen.getByRole('button', { name: 'Durumu Kontrol Et' }));
+    expect(await screen.findByRole('heading', { name: 'Lisans Sunucusuna Ulaşılamıyor' })).toBeVisible();
+    expect(screen.queryByLabelText(/Lisans Anahtarı/)).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Farklı bir lisans anahtarı gir' })).not.toBeInTheDocument();
   });
 
   it('Lisans sekmesi yalnızca admin (owner) için görünür, durumu ve alanları gösterir ve anahtarı doğrulayarak kaydeder', async () => {

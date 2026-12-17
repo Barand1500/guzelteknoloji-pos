@@ -6,8 +6,10 @@ import type {
 import { apiRequest } from '../../lib/http';
 
 export const licenseService = {
-  getPublicLicense(): Promise<PublicLicenseStatus> {
-    return apiRequest<PublicLicenseStatus>('/api/public/license');
+  getPublicLicense(refresh = false): Promise<PublicLicenseStatus> {
+    return apiRequest<PublicLicenseStatus>(
+      refresh ? '/api/public/license?refresh=1' : '/api/public/license',
+    );
   },
 
   activateLicense(input: LicenseActivateInput): Promise<PublicLicenseStatus> {

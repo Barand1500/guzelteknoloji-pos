@@ -55,6 +55,10 @@ html[data-transparent-attributes='true'] [data-image-frame='attributes'] {
   --color-danger-soft: #fef1f0;
   --color-success: #1a7f4b;
   --color-success-soft: #e1f3e8;
+  --color-warning: #b45309;
+  --color-warning-soft: #fef3c7;
+  --color-info: #1d4ed8;
+  --color-info-soft: #dbeafe;
 
   --radius-control: 0.875rem;
   --radius-panel: 1.75rem;

@@ -147,16 +147,19 @@ describe('LicenseService Mod A ve Mod B', () => {
     expect(listCount).toBe(3);
   });
 
-  it('Mod A: pasif, başlamamış, süresi dolmuş ve anahtar uyumsuz kayıtları reddeder', async () => {
+  it('Mod A: durduruldu, askida, iptal, silindi, suresi-dolmus, başlamamış ve anahtar uyumsuz kayıtları spesifik nedenlerle reddeder ve meta bilgisini korur', async () => {
     const nowMs = Date.parse('2026-12-15T10:00:00Z');
     const records: Record<string, unknown>[] = [
       {
         domain: 'localhost',
         lisans_anahtari: 'KEY-OK',
-        durum: 'pasif',
+        durum: 'durduruldu',
         baslangic_tarihi: '2026-01-01',
         bitis_tarihi: '2027-01-01',
         suresiz: 0,
+        sirket_adi: 'Güzel A.Ş.',
+        urun_adi: 'Güzel POS',
+        paket_adi: 'Kurumsal',
       },
     ];
 
@@ -181,39 +184,66 @@ describe('LicenseService Mod A ve Mod B', () => {
       () => nowMs,
     );
 
-    expect((await svc.getStatus({ forceRefresh: true })).reason).toBe('LICENSE_INACTIVE');
+    const paused = await svc.getStatus({ forceRefresh: true });
+    expect(paused.valid).toBe(false);
+    expect(paused.reason).toBe('PAUSED');
+    expect(paused.message).toBe('Lisansınız geçici olarak durdurulmuştur.');
+    expect(paused.companyName).toBe('Güzel A.Ş.');
+    expect(paused.productName).toBe('Güzel POS');
+    expect(paused.packageName).toBe('Kurumsal');
+    expect(paused.startsAt).toBe('2026-01-01');
+    expect(paused.expiresAt).toBe('2027-01-01');
+
+    records[0] = { ...records[0], durum: 'askida' };
+    const suspended = await svc.getStatus({ forceRefresh: true });
+    expect(suspended.reason).toBe('SUSPENDED');
+    expect(suspended.message).toBe('Lisansınız geçici olarak askıya alınmıştır.');
+    expect(suspended.companyName).toBe('Güzel A.Ş.');
+
+    records[0] = { ...records[0], durum: 'iptal' };
+    const cancelled = await svc.getStatus({ forceRefresh: true });
+    expect(cancelled.reason).toBe('CANCELLED');
+    expect(cancelled.message).toBe('Lisansınız iptal edilmiştir.');
+
+    records[0] = { ...records[0], durum: 'silindi' };
+    expect((await svc.getStatus({ forceRefresh: true })).reason).toBe('CANCELLED');
+
+    records[0] = { ...records[0], durum: 'suresi-dolmus' };
+    const statusExpired = await svc.getStatus({ forceRefresh: true });
+    expect(statusExpired.reason).toBe('EXPIRED');
+    expect(statusExpired.expiresAt).toBe('2027-01-01');
 
     records[0] = {
-      domain: 'localhost',
-      lisans_anahtari: 'KEY-OK',
+      ...records[0],
       durum: 'aktif',
       baslangic_tarihi: '2027-01-01',
       bitis_tarihi: '2028-01-01',
-      suresiz: 0,
     };
-    expect((await svc.getStatus({ forceRefresh: true })).reason).toBe('LICENSE_NOT_STARTED');
+    const notStarted = await svc.getStatus({ forceRefresh: true });
+    expect(notStarted.reason).toBe('NOT_STARTED');
+    expect(notStarted.startsAt).toBe('2027-01-01');
 
     records[0] = {
-      domain: 'localhost',
-      lisans_anahtari: 'KEY-OK',
+      ...records[0],
       durum: 'aktif',
       baslangic_tarihi: '2025-01-01',
       bitis_tarihi: '2026-12-01',
-      suresiz: 0,
     };
-    expect((await svc.getStatus({ forceRefresh: true })).reason).toBe('LICENSE_EXPIRED');
+    expect((await svc.getStatus({ forceRefresh: true })).reason).toBe('EXPIRED');
 
     records[0] = {
-      domain: 'localhost',
+      ...records[0],
       lisans_anahtari: 'KEY-OTHER',
       durum: 'aktif',
       baslangic_tarihi: '2025-01-01',
       suresiz: 1,
     };
-    expect((await svc.getStatus({ forceRefresh: true })).reason).toBe('LICENSE_KEY_MISMATCH');
+    const mismatch = await svc.getStatus({ forceRefresh: true });
+    expect(mismatch.reason).toBe('KEY_MISMATCH');
+    expect(mismatch.companyName).toBe('Güzel A.Ş.');
 
     records[0] = {
-      domain: 'localhost',
+      ...records[0],
       lisans_anahtari: 'KEY-OK',
       durum: 'aktif',
       baslangic_tarihi: '2025-01-01',
@@ -277,7 +307,58 @@ describe('LicenseService Mod A ve Mod B', () => {
     remoteKey = 'WRONG-KEY';
     const mismatch = await svc.getStatus({ forceRefresh: true });
     expect(mismatch.valid).toBe(false);
-    expect(mismatch.reason).toBe('LICENSE_KEY_MISMATCH');
+    expect(mismatch.reason).toBe('KEY_MISMATCH');
+    expect(mismatch.companyName).toBe('Mod B Firma');
+  });
+
+  it('Mod B: 401/403 yanıtında API_KEY_INVALID ve durdurulmuş/askıdaki kayıtta spesifik reason döner', async () => {
+    const nowMs = Date.parse('2026-12-15T10:00:00Z');
+    let remoteStatus = 200;
+    let durum = 'askida';
+    const fakeFetch = vi.fn(async () => {
+      if (remoteStatus === 401) return jsonRes(401, { basarili: false });
+      return jsonRes(200, {
+        basarili: false,
+        erisim_var: false,
+        veri: {
+          musteri: { sirket_adi: 'Mod B Firma' },
+          lisans: {
+            lisans_anahtari: 'MODB-KEY',
+            durum,
+            baslangic_tarihi: '2026-01-01',
+            bitis_tarihi: '2027-01-01',
+            suresiz: 0,
+            paket_adi: 'Kurumsal',
+            urun_adi: 'POS',
+          },
+        },
+      });
+    }) as unknown as typeof fetch;
+
+    const env = testEnv({
+      LICENSE_ENABLED: 'true',
+      LICENSE_DOMAIN: 'pos.example.com',
+      LICENSE_API_KEY: 'bad-key',
+      LICENSE_EXPECTED_KEY: 'MODB-KEY',
+    });
+
+    const svc = new LicenseService(
+      env.license,
+      new InMemoryLicenseKeyStore(),
+      createLogger('silent'),
+      fakeFetch,
+      () => nowMs,
+    );
+
+    const suspended = await svc.getStatus({ forceRefresh: true });
+    expect(suspended.reason).toBe('SUSPENDED');
+    expect(suspended.companyName).toBe('Mod B Firma');
+
+    durum = 'durduruldu';
+    expect((await svc.getStatus({ forceRefresh: true })).reason).toBe('PAUSED');
+
+    remoteStatus = 401;
+    expect((await svc.getStatus({ forceRefresh: true })).reason).toBe('API_KEY_INVALID');
   });
 
   it('Grace Period: lic sunucusu çökerse 24 saat tolerans tanır, sonrası ve kesin rette açmaz', async () => {
@@ -348,7 +429,7 @@ describe('LicenseService Mod A ve Mod B', () => {
     nowMs += 24 * 60 * 60 * 1000;
     const expiredGrace = await svc.getStatus();
     expect(expiredGrace.valid).toBe(false);
-    expect(expiredGrace.reason).toBe('LICENSE_SERVER_UNREACHABLE');
+    expect(expiredGrace.reason).toBe('SERVER_UNREACHABLE');
 
     // Yeniden geçerli oldu
     mode = 'ok';
@@ -361,7 +442,7 @@ describe('LicenseService Mod A ve Mod B', () => {
     const hardDenied = await svc.getStatus();
     expect(hardDenied.valid).toBe(false);
     expect(hardDenied.graceMode).toBe(false);
-    expect(hardDenied.reason).toBe('LICENSE_EXPIRED');
+    expect(hardDenied.reason).toBe('EXPIRED');
   });
 
   it('Europe/Istanbul saat dilimine göre tarih sınırlarını değerlendirir', async () => {
@@ -400,7 +481,7 @@ describe('LicenseService Mod A ve Mod B', () => {
       () => nowMs,
     );
 
-    expect((await svc.getStatus({ forceRefresh: true })).reason).toBe('LICENSE_EXPIRED');
+    expect((await svc.getStatus({ forceRefresh: true })).reason).toBe('EXPIRED');
 
     records[0] = {
       domain: 'pos.example.com',
@@ -507,7 +588,7 @@ describe('LicenseService Mod A ve Mod B', () => {
     nowMs += 23 * 60 * 60 * 1000;
     const afterGrace = await svc2.getStatus();
     expect(afterGrace.valid).toBe(false);
-    expect(afterGrace.reason).toBe('LICENSE_SERVER_UNREACHABLE');
+    expect(afterGrace.reason).toBe('SERVER_UNREACHABLE');
 
     // Tekrar geçerli olup sonra kesin ret gelirse DB kaydı temizlenir
     mode = 'ok';
@@ -559,14 +640,14 @@ describe('API lisans koruması ve /public/license + /license/info uçları', () 
     const pub = await request(app).get('/api/public/license');
     expect(pub.status).toBe(200);
     expect(pub.body.valid).toBe(false);
-    expect(pub.body.reason).toBe('LICENSE_KEY_MISSING');
+    expect(pub.body.reason).toBe('NOT_CONFIGURED');
     expect(pub.body).not.toHaveProperty('apiKey');
     expect(pub.body).not.toHaveProperty('expectedKey');
 
     const blocked = await request(app).get('/api/auth/me');
     expect(blocked.status).toBe(403);
     expect(blocked.body.code).toBe('LICENSE_INVALID');
-    expect(blocked.body.details.reason).toBe('LICENSE_KEY_MISSING');
+    expect(blocked.body.details.reason).toBe('NOT_CONFIGURED');
 
     // Geçersiz anahtar DB'ye yazılmaz
     const wrongKey = await request(app)
@@ -597,6 +678,11 @@ describe('API lisans koruması ve /public/license + /license/info uçları', () 
 
     const unblocked = await request(app).get('/api/auth/providers');
     expect(unblocked.status).toBe(200);
+
+    const refreshedPub = await request(app).get('/api/public/license?refresh=1');
+    expect(refreshedPub.status).toBe(200);
+    expect(refreshedPub.body.valid).toBe(true);
+    expect(refreshedPub.body.reason).toBe('OK');
   });
 
   it('POST /api/public/license/activate hız sınırına uyar', async () => {

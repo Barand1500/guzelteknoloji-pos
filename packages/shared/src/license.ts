@@ -4,14 +4,17 @@ export type LicenseStatusReason =
   | 'OK'
   | 'LICENSE_DISABLED'
   | 'GRACE_MODE'
-  | 'CONFIG_MISSING'
-  | 'LICENSE_KEY_MISSING'
-  | 'LICENSE_NOT_FOUND'
-  | 'LICENSE_INACTIVE'
-  | 'LICENSE_NOT_STARTED'
-  | 'LICENSE_EXPIRED'
-  | 'LICENSE_KEY_MISMATCH'
-  | 'LICENSE_SERVER_UNREACHABLE';
+  | 'PAUSED'
+  | 'SUSPENDED'
+  | 'CANCELLED'
+  | 'EXPIRED'
+  | 'NOT_STARTED'
+  | 'KEY_MISMATCH'
+  | 'NO_ACTIVE_LICENSE'
+  | 'NOT_CONFIGURED'
+  | 'SERVER_UNREACHABLE'
+  | 'SERVICE_DISABLED'
+  | 'API_KEY_INVALID';
 
 export interface PublicLicenseStatus {
   enabled: boolean;
